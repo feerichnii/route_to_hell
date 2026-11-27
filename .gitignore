@@ -1,0 +1,6 @@
+# бинарники и локальные конфиги рантайма
+/rulesd
+/bin/
+/sing-box.json
+/rules.yaml
+*.test

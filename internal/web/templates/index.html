@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>route_to_hell — {{.Role}}</title>
+<script src="https://unpkg.com/htmx.org@2.0.4" crossorigin="anonymous"></script>
+<style>
+  body { font: 14px/1.4 -apple-system, system-ui, sans-serif; margin: 24px; color: #1d1d1f; background: #fafafa; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .sub { color: #6e6e73; margin-bottom: 20px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin-bottom: 20px; }
+  .card { background: #fff; border: 1px solid #e5e5ea; border-radius: 10px; padding: 12px 14px; }
+  .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: #6e6e73; margin: 0 0 6px; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+  .ok { background: #e3f7e8; color: #1a7f37; }
+  .warn { background: #fff4d6; color: #9a6700; }
+  .err { background: #fde7e7; color: #cf222e; }
+  .detail { margin-top: 4px; color: #3c3c43; white-space: pre-wrap; word-break: break-word; }
+  table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 10px; overflow: hidden; border: 1px solid #e5e5ea; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #f0f0f3; }
+  th { background: #f5f5f7; font-weight: 600; }
+  form.inline { display: inline; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 12px 0; }
+  select, input[type=text] { padding: 6px 8px; border: 1px solid #d2d2d7; border-radius: 6px; font: inherit; }
+  input[type=text] { min-width: 260px; }
+  button { padding: 6px 12px; border-radius: 6px; border: 1px solid #d2d2d7; background: #fff; cursor: pointer; font: inherit; }
+  button.primary { background: #0a84ff; color: #fff; border-color: #0a84ff; }
+  button.danger { color: #cf222e; }
+  .flash { padding: 10px 12px; border-radius: 8px; margin-bottom: 16px; }
+  .flash.ok { background: #e3f7e8; color: #1a7f37; }
+  .flash.err { background: #fde7e7; color: #cf222e; }
+  code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
+</style>
+</head>
+<body hx-boost="true">
+
+<h1>route_to_hell · {{.Role}}</h1>
+<div class="sub">UI: <code>{{.Listen}}</code> · правила: <code>{{.RulesPath}}</code> · конфиг: <code>{{.OutPath}}</code> · последний apply: {{.LastApply}}</div>
+
+{{if .Flash}}
+<div class="flash {{if .FlashError}}err{{else}}ok{{end}}">{{.Flash}}</div>
+{{end}}
+
+<h2 style="font-size:15px;margin:0 0 8px">Health</h2>
+<div class="grid">
+{{range .Checks}}
+  <div class="card">
+    <h2>{{.Name}}</h2>
+    <span class="badge {{.Status}}">{{.Status}}</span>
+    <div class="detail">{{.Detail}}</div>
+  </div>
+{{end}}
+</div>
+
+<h2 style="font-size:15px;margin:0 0 8px">Правила ({{.RulesCount}})</h2>
+<table>
+  <thead><tr><th>#</th><th>Тип</th><th>Значение</th><th>Куда</th><th></th></tr></thead>
+  <tbody>
+  {{range .Rules}}
+    <tr>
+      <td>{{.Index}}</td>
+      <td><code>{{.Match}}</code></td>
+      <td><code>{{.Value}}</code></td>
+      <td><code>{{.Outbound}}</code></td>
+      <td>
+        <form class="inline" method="post" action="/rules/delete">
+          <input type="hidden" name="index" value="{{.Index}}">
+          <button class="danger" type="submit">Удалить</button>
+        </form>
+      </td>
+    </tr>
+  {{else}}
+    <tr><td colspan="5">Правил нет</td></tr>
+  {{end}}
+  </tbody>
+</table>
+
+<form class="row" method="post" action="/rules/add">
+  <select name="match">
+    {{range .MatchTypes}}<option value="{{.}}">{{.}}</option>{{end}}
+  </select>
+  <input type="text" name="value" placeholder="например chatgpt.com" required>
+  <select name="outbound">
+    {{range .Outbounds}}<option value="{{.}}">{{.}}</option>{{end}}
+  </select>
+  <button class="primary" type="submit">Добавить правило</button>
+</form>
+
+<form class="row" method="post" action="/rules/default">
+  <span>По умолчанию (всё остальное):</span>
+  <select name="default">
+    {{range .Outbounds}}<option value="{{.}}" {{if eq . $.Default}}selected{{end}}>{{.}}</option>{{end}}
+  </select>
+  <button type="submit">Сохранить</button>
+</form>
+
+<form class="row" method="post" action="/apply">
+  <button class="primary" type="submit">Применить</button>
+  <span class="sub">проверка sing-box → запись → reload (с откатом при ошибке)</span>
+</form>
+
+</body>
+</html>

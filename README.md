@@ -28,4 +28,26 @@ IPRoyal отвечает `connection not allowed by ruleset` (SOCKS5) и `403` (
 
 ## Статус
 
-Только дизайн, кода пока нет.
+Фаза 0 (каркас): `rulesd` с дашбордом, правилами, проверкой `sing-box check` и рендером конфига. Datapath на серверах не трогает.
+
+Сделано:
+- `internal/rules` — модель YAML, валидация по роли, атомарная запись
+- `internal/render` — рендер sing-box JSON (правила по домену, outbound `iproyal` = HTTP с логином, `egress` = SOCKS5 для ingress)
+- `internal/web` — дашборд (health, правила, добавить/удалить, default, Apply с откатом)
+- `cmd/rulesd` — точка входа
+
+Не сделано (следующие фазы): sing-box inbound/сервис на egress, перенос ChatGPT из `socks-cidrs.list`, `*.ru` на ingress, auth для UI.
+
+## Запуск локально
+
+```bash
+go test ./...
+SOCKS5_URL='socks5://USER:PASS@geo.iproyal.com:12321' \
+  go run ./cmd/rulesd -role egress -rules ./rules.yaml -out ./sing-box.json \
+  -singbox "$(which sing-box)"
+# открыть http://127.0.0.1:8080
+```
+
+Флаги и env: `-role` (`SELFVPN_ROLE`), `-listen` (`RULESD_LISTEN`), `-rules` (`RULESD_RULES`), `-out` (`RULESD_OUT`), `-singbox` (`RULESD_SINGBOX`), `-reload` (`RULESD_RELOAD_CMD`), `-egress-socks` (`RULESD_EGRESS_SOCKS`). Прокси IPRoyal: `IPROYAL_URL` или `SOCKS5_URL` (как в `/etc/selfvpn/env`).
+
+Non-loopback адрес без `RULESD_ALLOW_REMOTE=1` не стартует. Auth пока нет, поэтому внешний адрес не открывать.
