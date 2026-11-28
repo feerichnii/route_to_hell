@@ -23,9 +23,9 @@ isProject: false
 
 ```mermaid
 flowchart LR
-  Mac[Mac] -->|SSH SOCKS| Ingress
+  Mac["Mac (Surge / браузер)"] -->|"SOCKS5 по ssh -L"| Ingress
   Ingress -->|"*.ru"| Inet1[Internet]
-  Ingress -->|SSH tunnel| Egress
+  Ingress -->|"SOCKS5 по ssh -L"| Egress
   Egress -->|chatgpt claude etc HTTP by domain| IPRoyal
   Egress -->|other| Inet2[Internet]
 ```
@@ -61,11 +61,69 @@ IPRoyal credentials брать из существующего [`/etc/selfvpn/en
 - Apply пока только пишет YAML и умеет **validate**; datapath ещё старый.
 
 ### Фаза 1 — Egress: ChatGPT/Claude через domain HTTP
-- Поднять mihomo на egress и завести в него трафик из туннеля через **TPROXY** (не REDIRECT, см. «Фаза 1 детально → A»).
+- **Сначала SOCKS-цепочка** (см. «Клиентский путь»): egress mihomo `socks-port`, ingress → egress через `ssh -L` до mihomo. Без iptables.
+- Для tun-пути, если он остаётся: поднять mihomo на egress и завести в него трафик из туннеля через **TPROXY** (не REDIRECT, см. «Фаза 1 детально → A»).
 - Перехватывать **весь TCP 80/443** из туннеля, решение «iproyal или direct» принимает mihomo по SNI (см. «Фаза 1 детально → B»). Правила в UI — единственный источник правды; ipset с адресами AI больше не нужен.
 - Вынести OpenAI/Claude из [`socks-cidrs.list`](roles/egress/socks-cidrs.list) в rules → `iproyal`.
 - Проверка: `chatgpt.com` даёт 200 через cascade; Claude/Cursor/Office не регрессируют.
 - Rollback: `systemctl stop selfvpn-mihomo` (снимает перехват, см. B.3) + вернуть хосты в socks-cidrs + restart tun2socks.
+
+## Клиентский путь: Surge и браузер через SOCKS
+
+На Mac стоит Surge: он забирает весь трафик и отдаёт его в локальный SOCKS, который через SSH ведёт на ingress. Браузер на том же Mac может ходить в тот же SOCKS на `localhost` напрямую. Отсюда главное следствие: **имя хоста доходит до серверов само**. Surge, как и браузер с удалённым резолвом, передаёт в SOCKS5 домен (`ATYP=DOMAINNAME`), а не IP. Значит, по этому пути **не нужны ни sniffing, ни TPROXY, ни ipset**: правила по домену работают как есть, и `CONNECT chatgpt.com:443` в IPRoyal получается естественно.
+
+```mermaid
+flowchart LR
+  Surge[Surge на Mac] -->|SOCKS5 + домен| L1["127.0.0.1:1080 (ssh -L)"]
+  Browser[Браузер] -->|SOCKS5 + домен| L1
+  L1 -->|SSH| IM["ingress: mihomo socks 127.0.0.1:1080"]
+  IM -->|"ru → DIRECT"| Inet1[Internet]
+  IM -->|"остальное → egress"| L2["ingress 127.0.0.1:16154 (ssh -L)"]
+  L2 -->|SSH| EM["egress: mihomo socks 127.0.0.1:1080"]
+  EM -->|"AI → iproyal, HTTP CONNECT по имени"| IPRoyal
+  EM -->|"остальное → DIRECT"| Inet2[Internet]
+```
+
+### Главное условие: `ssh -L` до mihomo, а не `ssh -D`
+
+`ssh -D` поднимает SOCKS **внутри sshd**: соединения в интернет открывает сам sshd, и mihomo с его правилами вообще не участвует. Поэтому на обоих плечах нужен проброс порта до SOCKS-входа mihomo:
+
+```bash
+# Mac → ingress (Surge и браузер смотрят в 127.0.0.1:1080 на Mac)
+ssh -N -L 1080:127.0.0.1:1080 -L 8080:127.0.0.1:8080 ingress
+
+# ingress → egress (то, что рендер называет egress-socks = 127.0.0.1:16154)
+ssh -N -L 16154:127.0.0.1:1080 egress
+```
+
+Если сейчас `127.0.0.1:16154` на ingress — это `ssh -D` до egress, то правила egress (и IPRoyal) по этому пути **не применяются**. Это надо поменять в первую очередь.
+
+Для долгой жизни туннелей: `autossh` или systemd-юнит с `Restart=always`, плюс `ServerAliveInterval 15`, `ServerAliveCountMax 3`, `ExitOnForwardFailure yes`.
+
+### Что меняется в рендере
+
+- **egress получает SOCKS-вход** `socks-port: 1080` на `127.0.0.1`, в дополнение к tproxy (A), если tun-путь ещё нужен. Сейчас у egress рендерится только `redir-port`, и прийти через SOCKS ему некуда.
+- sniffer оставляем: он нужен для клиентов, которые всё-таки шлют IP, и для tun-пути. Для SOCKS-соединений с доменом он ничего не ломает.
+- Тест: egress рендерит `socks-port` на loopback, ingress шлёт `egress` в `socks5` на `egress-socks`.
+
+### Настройки Surge, без которых будет плохо
+
+1. **Петля.** Surge перехватывает весь трафик, включая сам `ssh` до ingress. Если его соединение уйдёт в SOCKS, который и есть этот `ssh`, туннель не поднимется. Нужно правило в самом начале: `IP-CIDR,<IP ingress>/32,DIRECT,no-resolve` (или `PROCESS-NAME,ssh,DIRECT`).
+2. **Домен, а не IP.** Политика с SOCKS должна получать имя хоста. В enhanced mode Surge использует fake-IP и отдаёт прокси домен. Проверить в логе mihomo на ingress: в строках должно быть `chatgpt.com:443`, а не `104.18.x.x:443`.
+3. **UDP.** SOCKS через `ssh -L` несёт только TCP: SSH не пробрасывает UDP. Значит:
+   - QUIC и HTTP/3 по этому пути не пройдут, и браузеры откатятся на TCP. Это даже хорошо: проблема QUIC из блока A здесь снимается сама;
+   - звонки, игры и WebRTC по UDP через туннель работать не будут. В Surge нужно явно решить, что делать с UDP для этой политики (`udp-policy-not-supported-behaviour`): `DIRECT` (UDP идёт мимо туннеля, с IP Mac) или `REJECT` (не работает, зато ничего не утекает). Выбор за вами.
+4. **DNS.** С fake-IP и доменом в SOCKS резолв происходит на сервере: `.ru` резолвит ingress, остальное резолвит egress. Локальный DNS Mac наружу видит только Surge.
+5. **Браузер напрямую в SOCKS:** Firefox — включить «Proxy DNS when using SOCKS v5». Chromium с `--proxy-server=socks5://127.0.0.1:1080` сам резолвит удалённо.
+
+### Как это меняет фазы
+
+- **Фаза 1 начинается с SOCKS-цепочки**, без iptables:
+  1. На egress: mihomo с `socks-port`, правила AI → `iproyal`.
+  2. На ingress: `ssh -L 16154:127.0.0.1:1080 egress` вместо `-D`.
+  3. Временно `ingress default = egress` без mihomo на ingress: Mac → `ssh -L 1080:127.0.0.1:16154 ingress`, то есть прямо в egress mihomo. Уже на этом шаге ChatGPT заработает.
+- **Фаза 2** (ingress mihomo, `ru → DIRECT`) встаёт между ними: Mac → `ssh -L 1080:127.0.0.1:1080 ingress`.
+- **Блоки A и B ниже (TPROXY, перехват 80/443)** нужны **только для трафика, который приходит на egress через tun**, а не через SOCKS: старый tun-путь, telemt, другие устройства. Если весь клиентский трафик идёт через Surge и SOCKS, A и B можно отложить или не делать вовсе.
 
 ## Фаза 1 детально
 

@@ -6,9 +6,9 @@
 
 ```mermaid
 flowchart LR
-  Mac[Mac] -->|SSH SOCKS| Ingress
+  Mac["Mac (Surge / браузер)"] -->|"SOCKS5 по ssh -L"| Ingress
   Ingress -->|"*.ru"| Inet1[Internet]
-  Ingress -->|SSH tunnel| Egress
+  Ingress -->|"SOCKS5 по ssh -L"| Egress
   Egress -->|chatgpt, claude, etc: HTTP CONNECT by domain| IPRoyal
   Egress -->|other| Inet2[Internet]
 ```
@@ -24,6 +24,7 @@ IPRoyal отвечает `connection not allowed by ruleset` (SOCKS5) и `403` (
 Почему mihomo, а не sing-box: egress получает трафик прозрачно, по IP. Нужно подменить destination на домен из SNI, иначе CONNECT в IPRoyal снова пойдёт по IP и получит отказ. У mihomo это `sniffer.override-destination`. В sing-box 1.13+ такой опции нет (проверено: он выбирает правило по SNI, но шлёт CONNECT по IP). Оба варианта проверены локально с логирующим прокси: mihomo отправляет `CONNECT chatgpt.com:443`.
 - Control plane: сервис `rulesd` на Go, UI на HTMX, правила в `/etc/selfvpn/rules.yaml`.
 - UI слушает только `127.0.0.1`, доступ с Mac через `ssh -L 8080:127.0.0.1:8080`.
+- Клиент: Surge на Mac (и/или браузер) → SOCKS5 `127.0.0.1:1080` → `ssh -L` до SOCKS-входа mihomo на ingress → `ssh -L` до mihomo на egress. Важно: именно `-L` до mihomo, а не `ssh -D`, иначе соединения открывает sshd и правила не применяются. Подробно — [docs/plan.md](docs/plan.md#клиентский-путь-surge-и-браузер-через-socks).
 - Существующие SSH-линки, TUN, telemt и tun2socks остаются; новое ставится рядом и заменяет старое поэтапно.
 
 Подробный план: [docs/plan.md](docs/plan.md).
