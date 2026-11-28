@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/feerichnii/route_to_hell/internal/render"
 	"github.com/feerichnii/route_to_hell/internal/rules"
@@ -34,13 +36,21 @@ func main() {
 		EgressSocks: *egressSocks,
 		IPRoyal:     iproyalFromEnv(),
 	}
+	if v := os.Getenv("RULESD_ALLOWED_HOSTS"); v != "" {
+		cfg.AllowedHosts = strings.Split(v, ",")
+	}
 
 	srv, err := web.New(cfg)
 	if err != nil {
 		log.Fatalf("rulesd: %v", err)
 	}
 	log.Printf("rulesd role=%s listen=%s rules=%s out=%s", cfg.Role, cfg.Listen, cfg.RulesPath, cfg.OutPath)
-	if err := http.ListenAndServe(cfg.Listen, srv.Handler()); err != nil {
+	hs := &http.Server{
+		Addr:              cfg.Listen,
+		Handler:           srv.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	if err := hs.ListenAndServe(); err != nil {
 		log.Fatal(err)
 	}
 }

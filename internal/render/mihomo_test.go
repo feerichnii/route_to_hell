@@ -104,3 +104,23 @@ func TestRenderBadEgressAddr(t *testing.T) {
 		t.Fatal("ожидалась ошибка адреса egress")
 	}
 }
+
+func TestRenderIngressDotSuffixNormalized(t *testing.T) {
+	f := rules.Seed(rules.RoleIngress)
+	f.Rules = []rules.Rule{{Match: rules.MatchDomainSuffix, Value: ".ru", Outbound: rules.OutDirect}}
+	out, err := Render(f, Options{EgressSocks: "127.0.0.1:16154"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mustParse(t, out).Rules[0]; got != "DOMAIN-SUFFIX,ru,DIRECT" {
+		t.Fatalf("правило: %q", got)
+	}
+}
+
+func TestRenderRejectsCommaInjection(t *testing.T) {
+	f := rules.Seed(rules.RoleEgress)
+	f.Rules = []rules.Rule{{Match: rules.MatchDomainSuffix, Value: "evil.com,REJECT", Outbound: rules.OutDirect}}
+	if _, err := Render(f, Options{}); err == nil {
+		t.Fatal("значение с запятой не должно рендериться")
+	}
+}

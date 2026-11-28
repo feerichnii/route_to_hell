@@ -52,4 +52,12 @@ SOCKS5_URL='socks5://USER:PASS@geo.iproyal.com:12321' \
 
 Флаги и env: `-role` (`SELFVPN_ROLE`), `-listen` (`RULESD_LISTEN`), `-rules` (`RULESD_RULES`), `-out` (`RULESD_OUT`), `-core` (`RULESD_CORE`), `-reload` (`RULESD_RELOAD_CMD`), `-egress-socks` (`RULESD_EGRESS_SOCKS`). Прокси IPRoyal: `IPROYAL_URL` или `SOCKS5_URL` (как в `/etc/selfvpn/env`).
 
-Non-loopback адрес без `RULESD_ALLOW_REMOTE=1` не стартует. Auth пока нет, поэтому внешний адрес не открывать.
+`./mihomo.yaml` после Apply содержит пароль IPRoyal; он в `.gitignore`, но лучше держать `-out` вне каталога репозитория.
+
+## Безопасность UI
+
+- Non-loopback адрес без `RULESD_ALLOW_REMOTE=1` не стартует. Auth пока нет, поэтому внешний адрес не открывать.
+- Защита от DNS rebinding: запросы с заголовком `Host`, отличным от `localhost` / `127.0.0.0/8` / `::1`, получают 403. Дополнительные имена: `RULESD_ALLOWED_HOSTS=a,b` (нужно только вместе с `RULESD_ALLOW_REMOTE=1`).
+- Защита от CSRF: POST из браузера проходит только при `Sec-Fetch-Site: same-origin` (или `Origin`, совпадающем с `Host`). Иначе любой открытый сайт мог бы отправить форму на `http://127.0.0.1:8080/apply`, пока на Mac поднят `ssh -L`. curl и скрипты без этих заголовков проходят.
+- Значения правил — только ASCII-домены (`[a-z0-9_-]` и точки, кириллица — в punycode): строка подставляется в правило mihomo через запятую. `.ru` и `*.ru` нормализуются в `ru`.
+- Если reload после Apply упал, прежний конфиг возвращается атомарно и reload запускается ещё раз; если упал и он, UI прямо говорит, что mihomo может быть остановлен.

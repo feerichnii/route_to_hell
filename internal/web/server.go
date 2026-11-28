@@ -9,6 +9,7 @@ import (
 	"html/template"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,6 +35,9 @@ type Config struct {
 	ReloadCmd   string        // опционально: вызывается после успешного Apply
 	IPRoyal     *render.Proxy // egress
 	EgressSocks string        // ingress: host:port egress SOCKS5
+	// AllowedHosts — дополнительные имена в заголовке Host, кроме loopback
+	// (localhost, 127.0.0.0/8, ::1). Нужно только при RULESD_ALLOW_REMOTE=1.
+	AllowedHosts []string
 }
 
 type check struct {
@@ -103,7 +107,76 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /rules/delete", s.handleDelete)
 	mux.HandleFunc("POST /rules/default", s.handleDefault)
 	mux.HandleFunc("POST /apply", s.handleApply)
-	return mux
+	return s.guard(mux)
+}
+
+// guard закрывает две атаки, против которых «слушаем только 127.0.0.1» не помогает,
+// пока на Mac открыт ssh -L:
+//   - DNS rebinding: чужой домен резолвится в 127.0.0.1, и страница читает/шлёт
+//     запросы к UI. Отсекаем по заголовку Host: только loopback-имена.
+//   - CSRF: любой сайт может отправить обычную HTML-форму POST на
+//     http://127.0.0.1:8080/apply (CORS preflight для такой формы не нужен).
+//     Для изменяющих запросов требуем Sec-Fetch-Site same-origin/none, а если
+//     браузер его не прислал — Origin с тем же host, что и Host.
+//
+// Запросы без обоих заголовков (curl, скрипты) пропускаются: браузеры
+// их всегда присылают на POST.
+func (s *Server) guard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.hostAllowed(r.Host) {
+			http.Error(w, "host not allowed", http.StatusForbidden)
+			return
+		}
+		switch r.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+		default:
+			if !sameOrigin(r) {
+				http.Error(w, "cross-origin request blocked", http.StatusForbidden)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) hostAllowed(hostport string) bool {
+	host := hostport
+	if h, _, err := net.SplitHostPort(hostport); err == nil {
+		host = h
+	}
+	host = strings.ToLower(strings.Trim(host, "[]"))
+	if host == "localhost" {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	for _, h := range s.cfg.AllowedHosts {
+		if strings.EqualFold(strings.TrimSpace(h), host) {
+			return true
+		}
+	}
+	return false
+}
+
+func sameOrigin(r *http.Request) bool {
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "same-origin", "none":
+		return true
+	case "":
+		// старый браузер или не браузер — проверяем Origin ниже
+	default: // cross-site, same-site
+		return false
+	}
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(u.Host, r.Host)
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
@@ -176,7 +249,8 @@ func (s *Server) handleDefault(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleApply: рендер → проверка mihomo -t → атомарная замена → reload.
-// Если проверка или reload падают, прежний конфиг остаётся/возвращается.
+// Если проверка падает, прежний конфиг не трогается; если падает reload —
+// прежний конфиг возвращается и перезагружается.
 func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -194,53 +268,99 @@ func (s *Server) apply() error {
 	if err != nil {
 		return err
 	}
-	cfgJSON, err := render.Render(f, render.Options{IPRoyal: s.cfg.IPRoyal, EgressSocks: s.cfg.EgressSocks})
+	cfgYAML, err := render.Render(f, render.Options{IPRoyal: s.cfg.IPRoyal, EgressSocks: s.cfg.EgressSocks})
 	if err != nil {
 		return err
 	}
 
-	dir := filepath.Dir(s.cfg.OutPath)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(s.cfg.OutPath), 0o700); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".mihomo-*.yaml")
+	// Новый конфиг сначала во временный файл рядом: mihomo -t проверяет его,
+	// и только потом он атомарно заменяет рабочий.
+	tmpPath, err := writeTemp(s.cfg.OutPath, cfgYAML)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp.Name())
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(cfgJSON); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
+	defer os.Remove(tmpPath)
 
 	if s.cfg.CoreBin != "" {
-		if out, err := s.coreCheck(tmp.Name()); err != nil {
+		if out, err := s.coreCheck(tmpPath); err != nil {
 			return fmt.Errorf("mihomo -t не прошёл, конфиг не заменён: %s", tail(out))
 		}
 	}
 
 	prev, prevErr := os.ReadFile(s.cfg.OutPath)
-	if err := os.Rename(tmp.Name(), s.cfg.OutPath); err != nil {
+	if err := os.Rename(tmpPath, s.cfg.OutPath); err != nil {
 		return err
 	}
 
-	if s.cfg.ReloadCmd != "" {
-		if out, err := exec.Command("sh", "-c", s.cfg.ReloadCmd).CombinedOutput(); err != nil {
-			// rollback: вернуть прежний конфиг
-			if prevErr == nil {
-				_ = os.WriteFile(s.cfg.OutPath, prev, 0o600)
-			} else {
-				_ = os.Remove(s.cfg.OutPath)
-			}
-			return fmt.Errorf("reload упал, конфиг откатан: %s", tail(out))
-		}
+	if s.cfg.ReloadCmd == "" {
+		return nil
+	}
+	out, err := s.reload()
+	if err == nil {
+		return nil
+	}
+
+	// Откат. Мало вернуть файл: после упавшего `systemctl restart` mihomo
+	// лежит, поэтому прежний конфиг надо ещё и перезагрузить.
+	if prevErr != nil {
+		_ = os.Remove(s.cfg.OutPath)
+		return fmt.Errorf("reload упал, нового конфига нет, прежнего не было — mihomo может быть остановлен: %s", tail(out))
+	}
+	if werr := writeAtomic(s.cfg.OutPath, prev); werr != nil {
+		return fmt.Errorf("reload упал (%s), и вернуть прежний конфиг не удалось: %v", tail(out), werr)
+	}
+	if out2, err2 := s.reload(); err2 != nil {
+		return fmt.Errorf("reload упал (%s); прежний конфиг возвращён, но его reload тоже упал — mihomo может быть остановлен: %s", tail(out), tail(out2))
+	}
+	return fmt.Errorf("reload упал, прежний конфиг возвращён и перезагружен: %s", tail(out))
+}
+
+func (s *Server) reload() ([]byte, error) {
+	return exec.Command("sh", "-c", s.cfg.ReloadCmd).CombinedOutput()
+}
+
+// writeTemp пишет data во временный файл (0600) в каталоге path и возвращает его имя.
+func writeTemp(path string, data []byte) (string, error) {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".mihomo-*.yaml")
+	if err != nil {
+		return "", err
+	}
+	name := tmp.Name()
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		os.Remove(name)
+		return "", err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		os.Remove(name)
+		return "", err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		os.Remove(name)
+		return "", err
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(name)
+		return "", err
+	}
+	return name, nil
+}
+
+// writeAtomic заменяет path содержимым data через временный файл и rename,
+// чтобы mihomo никогда не увидел наполовину записанный конфиг.
+func writeAtomic(path string, data []byte) error {
+	tmp, err := writeTemp(path, data)
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		return err
 	}
 	return nil
 }

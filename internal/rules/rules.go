@@ -70,11 +70,50 @@ func Seed(role Role) *File {
 	return f
 }
 
-// NormalizeValue приводит домен к виду без пробелов, в нижнем регистре, без точки на конце.
+// NormalizeValue приводит домен к виду без пробелов, в нижнем регистре,
+// без точки на конце и без ведущих «*.» / «.»: mihomo ждёт в DOMAIN-SUFFIX
+// просто «ru», а не «.ru» или «*.ru».
 func NormalizeValue(v string) string {
 	v = strings.ToLower(strings.TrimSpace(v))
 	v = strings.TrimSuffix(v, ".")
+	v = strings.TrimPrefix(v, "*.")
+	v = strings.TrimLeft(v, ".")
 	return v
+}
+
+// ValidateDomain проверяет, что v — имя хоста (или суффикс) из ASCII-меток.
+// Значение подставляется в строку правила mihomo через запятую, поэтому
+// разрешено только [a-z0-9_-] и точки: ни запятых, ни пробелов, ни прочего.
+// Кириллические домены нужно вводить в punycode (xn--...).
+func ValidateDomain(v string) error {
+	if v == "" {
+		return errors.New("пустое значение")
+	}
+	if len(v) > 253 {
+		return errors.New("длиннее 253 символов")
+	}
+	for _, label := range strings.Split(v, ".") {
+		if label == "" {
+			return errors.New("пустая метка (две точки подряд)")
+		}
+		if len(label) > 63 {
+			return fmt.Errorf("метка %q длиннее 63 символов", label)
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
+			return fmt.Errorf("метка %q начинается или кончается дефисом", label)
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			switch {
+			case c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '-', c == '_':
+			case c >= 0x80:
+				return errors.New("не-ASCII символы: введите домен в punycode (xn--...)")
+			default:
+				return fmt.Errorf("недопустимый символ %q", c)
+			}
+		}
+	}
+	return nil
 }
 
 // Validate проверяет файл целиком. Возвращает первую найденную ошибку.
@@ -95,8 +134,8 @@ func Validate(f *File) error {
 		if r.Match != MatchDomain && r.Match != MatchDomainSuffix {
 			return fmt.Errorf("правило %d: неизвестный match %q", i+1, r.Match)
 		}
-		if r.Value == "" || strings.ContainsAny(r.Value, " \t/:") {
-			return fmt.Errorf("правило %d: некорректное значение %q", i+1, r.Value)
+		if err := ValidateDomain(r.Value); err != nil {
+			return fmt.Errorf("правило %d: некорректное значение %q: %w", i+1, r.Value, err)
 		}
 		if !contains(allowedOutbounds[f.Role], r.Outbound) {
 			return fmt.Errorf("правило %d: outbound %q недопустим для роли %s", i+1, r.Outbound, f.Role)
