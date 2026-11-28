@@ -175,7 +175,7 @@ func (s *Server) handleDefault(w http.ResponseWriter, r *http.Request) {
 	s.redirect(w, r)
 }
 
-// handleApply: рендер → проверка sing-box → атомарная замена → reload.
+// handleApply: рендер → проверка mihomo -t → атомарная замена → reload.
 // Если проверка или reload падают, прежний конфиг остаётся/возвращается.
 func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
