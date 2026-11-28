@@ -19,7 +19,9 @@ IPRoyal отвечает `connection not allowed by ruleset` (SOCKS5) и `403` (
 
 ## Решение
 
-- Data plane: sing-box, правила по домену, outbound в IPRoyal по `http://` с именем хоста.
+- Data plane: mihomo (Clash Meta), правила по домену, outbound в IPRoyal по `http://` с именем хоста.
+
+Почему mihomo, а не sing-box: egress получает трафик прозрачно, по IP. Нужно подменить destination на домен из SNI, иначе CONNECT в IPRoyal снова пойдёт по IP и получит отказ. У mihomo это `sniffer.override-destination`. В sing-box 1.13+ такой опции нет (проверено: он выбирает правило по SNI, но шлёт CONNECT по IP). Оба варианта проверены локально с логирующим прокси: mihomo отправляет `CONNECT chatgpt.com:443`.
 - Control plane: сервис `rulesd` на Go, UI на HTMX, правила в `/etc/selfvpn/rules.yaml`.
 - UI слушает только `127.0.0.1`, доступ с Mac через `ssh -L 8080:127.0.0.1:8080`.
 - Существующие SSH-линки, TUN, telemt и tun2socks остаются; новое ставится рядом и заменяет старое поэтапно.
@@ -28,26 +30,26 @@ IPRoyal отвечает `connection not allowed by ruleset` (SOCKS5) и `403` (
 
 ## Статус
 
-Фаза 0 (каркас): `rulesd` с дашбордом, правилами, проверкой `sing-box check` и рендером конфига. Datapath на серверах не трогает.
+Фаза 0 (каркас): `rulesd` с дашбордом, правилами, проверкой `mihomo -t` и рендером конфига. Datapath на серверах не трогает.
 
 Сделано:
 - `internal/rules` — модель YAML, валидация по роли, атомарная запись
-- `internal/render` — рендер sing-box JSON (правила по домену, outbound `iproyal` = HTTP с логином, `egress` = SOCKS5 для ingress)
+- `internal/render` — рендер mihomo YAML (правила по домену, sniffer с override-destination, outbound `iproyal` = HTTP с логином, `egress` = SOCKS5 для ingress)
 - `internal/web` — дашборд (health, правила, добавить/удалить, default, Apply с откатом)
 - `cmd/rulesd` — точка входа
 
-Не сделано (следующие фазы): sing-box inbound/сервис на egress, перенос ChatGPT из `socks-cidrs.list`, `*.ru` на ingress, auth для UI.
+Не сделано (следующие фазы): установка mihomo и сервис на egress, прозрачный редирект (iptables REDIRECT на `redir-port` для адресов AI, метка `routing-mark` против петли), перенос ChatGPT из `socks-cidrs.list`, `*.ru` на ingress, auth для UI.
 
 ## Запуск локально
 
 ```bash
 go test ./...
 SOCKS5_URL='socks5://USER:PASS@geo.iproyal.com:12321' \
-  go run ./cmd/rulesd -role egress -rules ./rules.yaml -out ./sing-box.json \
-  -singbox "$(which sing-box)"
+  go run ./cmd/rulesd -role egress -rules ./rules.yaml -out ./mihomo.yaml \
+  -core "$(which mihomo)"
 # открыть http://127.0.0.1:8080
 ```
 
-Флаги и env: `-role` (`SELFVPN_ROLE`), `-listen` (`RULESD_LISTEN`), `-rules` (`RULESD_RULES`), `-out` (`RULESD_OUT`), `-singbox` (`RULESD_SINGBOX`), `-reload` (`RULESD_RELOAD_CMD`), `-egress-socks` (`RULESD_EGRESS_SOCKS`). Прокси IPRoyal: `IPROYAL_URL` или `SOCKS5_URL` (как в `/etc/selfvpn/env`).
+Флаги и env: `-role` (`SELFVPN_ROLE`), `-listen` (`RULESD_LISTEN`), `-rules` (`RULESD_RULES`), `-out` (`RULESD_OUT`), `-core` (`RULESD_CORE`), `-reload` (`RULESD_RELOAD_CMD`), `-egress-socks` (`RULESD_EGRESS_SOCKS`). Прокси IPRoyal: `IPROYAL_URL` или `SOCKS5_URL` (как в `/etc/selfvpn/env`).
 
 Non-loopback адрес без `RULESD_ALLOW_REMOTE=1` не стартует. Auth пока нет, поэтому внешний адрес не открывать.

@@ -18,9 +18,9 @@ func main() {
 	role := flag.String("role", envOr("SELFVPN_ROLE", "egress"), "ingress | egress")
 	listen := flag.String("listen", envOr("RULESD_LISTEN", "127.0.0.1:8080"), "адрес UI (только loopback без RULESD_ALLOW_REMOTE=1)")
 	rulesPath := flag.String("rules", envOr("RULESD_RULES", "/etc/selfvpn/rules.yaml"), "путь к YAML с правилами")
-	outPath := flag.String("out", envOr("RULESD_OUT", "/etc/selfvpn/sing-box.json"), "куда писать sing-box конфиг")
-	singbox := flag.String("singbox", envOr("RULESD_SINGBOX", ""), "путь к sing-box (для check)")
-	reload := flag.String("reload", envOr("RULESD_RELOAD_CMD", ""), "команда после успешного apply, например systemctl restart selfvpn-singbox")
+	outPath := flag.String("out", envOr("RULESD_OUT", "/etc/selfvpn/mihomo.yaml"), "куда писать конфиг mihomo")
+	core := flag.String("core", envOr("RULESD_CORE", ""), "путь к mihomo (для проверки -t)")
+	reload := flag.String("reload", envOr("RULESD_RELOAD_CMD", ""), "команда после успешного apply, например systemctl restart selfvpn-mihomo")
 	egressSocks := flag.String("egress-socks", envOr("RULESD_EGRESS_SOCKS", "127.0.0.1:16154"), "ingress: SOCKS5 egress")
 	flag.Parse()
 
@@ -29,7 +29,7 @@ func main() {
 		Listen:      *listen,
 		RulesPath:   *rulesPath,
 		OutPath:     *outPath,
-		SingboxBin:  *singbox,
+		CoreBin:     *core,
 		ReloadCmd:   *reload,
 		EgressSocks: *egressSocks,
 		IPRoyal:     iproyalFromEnv(),

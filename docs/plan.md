@@ -5,8 +5,8 @@ todos:
   - id: phase0-rulesd
     content: "Каркас rulesd: YAML rules + API + web UI + systemd, bind 127.0.0.1"
     status: pending
-  - id: phase1-singbox-http
-    content: "Egress: sing-box domain→IPRoyal HTTP; вынести ChatGPT/Claude из socks-cidrs; rollback-скрипт"
+  - id: phase1-mihomo-http
+    content: "Egress: mihomo domain→IPRoyal HTTP; вынести ChatGPT/Claude из socks-cidrs; rollback-скрипт"
     status: pending
   - id: phase2-ingress-ru
     content: "Ingress: правила *.ru→direct, default→egress; тот же UI"
@@ -35,9 +35,9 @@ flowchart LR
 ## Решение (зафиксировано)
 
 - **Один бинарь / один стек**, роль задаётся конфигом: `ingress` | `egress`.
-- **Data plane:** [sing-box](https://github.com/SagerNet/sing-box) (или mihomo) с правилами **по домену**; outbound в IPRoyal — **`http://`** (CONNECT с hostname). Остальной трафик — `direct`.
+- **Data plane:** [mihomo](https://github.com/MetaCubeX/mihomo) с правилами **по домену** и `sniffer.override-destination`; outbound в IPRoyal — **`http://`** (CONNECT с hostname). Остальной трафик — `direct`. (sing-box отвергнут: в 1.13+ нет подмены destination на sniffed-домен, CONNECT уходит по IP.)
 - **Control plane:** лёгкий web UI + API на каждой ноде (Go или Python FastAPI — дефолт **Go**, один static UI).
-- **Правила** в YAML на диске (`/etc/selfvpn/rules.yaml`), UI только редактирует и делает `apply` (reload sing-box / regenerate config). Без «магии» в iptables руками из браузера.
+- **Правила** в YAML на диске (`/etc/selfvpn/rules.yaml`), UI только редактирует и делает `apply` (reload mihomo / regenerate config). Без «магии» в iptables руками из браузера.
 - **UI bind:** только `127.0.0.1` + доступ с Mac через `ssh -L` (токен в заголовке). Не светить в интернет.
 - Ingress в вашей терминологии = текущий **relay**; Egress = текущий **egress**. Существующие TUN/SSH-линки и telemt **не ломаем** в первой итерации — UI и domain-split сажаем рядом, затем постепенно переводим AI-список с tun2socks.
 
@@ -61,7 +61,7 @@ IPRoyal credentials брать из существующего [`/etc/selfvpn/en
 - Apply пока только пишет YAML и умеет **validate**; datapath ещё старый.
 
 ### Фаза 1 — Egress: ChatGPT/Claude через domain HTTP
-- Поднять sing-box на egress: inbound из уже существующего path (или tun/redirect только для доменов AI).
+- Поднять mihomo на egress: `redir-port` на 127.0.0.1, iptables REDIRECT (PREROUTING с tun и OUTPUT) только для ipset с адресами AI; сокеты mihomo с `routing-mark`, исключённой из REDIRECT, чтобы не было петли.
 - Вынести OpenAI/Claude из [`socks-cidrs.list`](roles/egress/socks-cidrs.list) в rules → `iproyal-http`.
 - Проверка: `chatgpt.com` даёт 200 через cascade; Claude/Cursor/Office не регрессируют.
 - Rollback: unit stop + вернуть хосты в socks-cidrs + restart tun2socks (скрипт как раньше).
@@ -73,7 +73,7 @@ IPRoyal credentials брать из существующего [`/etc/selfvpn/en
 
 ### Фаза 3 — полировка
 - Импорт текущего `socks-cidrs.list` в YAML.
-- Health в UI (IPRoyal HTTP probe, last apply, ошибки sing-box).
+- Health в UI (IPRoyal HTTP probe, last apply, ошибки mihomo).
 - Документация в README + как открыть UI с Mac (`ssh -L 8080:127.0.0.1:8080`).
 
 ## Что сознательно не делаем в первой поставке

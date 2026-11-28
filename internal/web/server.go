@@ -29,8 +29,8 @@ type Config struct {
 	Role        rules.Role
 	Listen      string        // по умолчанию 127.0.0.1:8080
 	RulesPath   string        // YAML с правилами
-	OutPath     string        // куда пишем sing-box JSON
-	SingboxBin  string        // опционально: для `sing-box check`
+	OutPath     string        // куда пишем конфиг mihomo (YAML)
+	CoreBin     string        // опционально: mihomo, для `mihomo -t`
 	ReloadCmd   string        // опционально: вызывается после успешного Apply
 	IPRoyal     *render.Proxy // egress
 	EgressSocks string        // ingress: host:port egress SOCKS5
@@ -203,7 +203,7 @@ func (s *Server) apply() error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".singbox-*.json")
+	tmp, err := os.CreateTemp(dir, ".mihomo-*.yaml")
 	if err != nil {
 		return err
 	}
@@ -220,9 +220,9 @@ func (s *Server) apply() error {
 		return err
 	}
 
-	if s.cfg.SingboxBin != "" {
-		if out, err := exec.Command(s.cfg.SingboxBin, "check", "-c", tmp.Name()).CombinedOutput(); err != nil {
-			return fmt.Errorf("sing-box check не прошёл, конфиг не заменён: %s", tail(out))
+	if s.cfg.CoreBin != "" {
+		if out, err := s.coreCheck(tmp.Name()); err != nil {
+			return fmt.Errorf("mihomo -t не прошёл, конфиг не заменён: %s", tail(out))
 		}
 	}
 
@@ -287,22 +287,22 @@ func (s *Server) buildPage() pageData {
 		p.Checks = append(p.Checks, check{"IPRoyal", "warn", "не используется в этой роли"})
 	}
 
-	if cfgJSON, err := render.Render(f, render.Options{IPRoyal: s.cfg.IPRoyal, EgressSocks: s.cfg.EgressSocks}); err != nil {
-		p.Checks = append(p.Checks, check{"Рендер sing-box", "err", err.Error()})
+	if cfgYAML, err := render.Render(f, render.Options{IPRoyal: s.cfg.IPRoyal, EgressSocks: s.cfg.EgressSocks}); err != nil {
+		p.Checks = append(p.Checks, check{"Рендер mihomo", "err", err.Error()})
 	} else {
-		p.Checks = append(p.Checks, check{"Рендер sing-box", "ok", fmt.Sprintf("%d байт (в памяти)", len(cfgJSON))})
+		p.Checks = append(p.Checks, check{"Рендер mihomo", "ok", fmt.Sprintf("%d байт (в памяти)", len(cfgYAML))})
 	}
 
 	switch {
-	case s.cfg.SingboxBin == "":
-		p.Checks = append(p.Checks, check{"sing-box check", "warn", "бинарь не задан (-singbox)"})
+	case s.cfg.CoreBin == "":
+		p.Checks = append(p.Checks, check{"mihomo -t", "warn", "бинарь не задан (-core)"})
 	default:
 		if _, err := os.Stat(s.cfg.OutPath); err != nil {
-			p.Checks = append(p.Checks, check{"sing-box check", "warn", "конфиг ещё не записан, нажми «Применить»"})
-		} else if out, err := exec.Command(s.cfg.SingboxBin, "check", "-c", s.cfg.OutPath).CombinedOutput(); err != nil {
-			p.Checks = append(p.Checks, check{"sing-box check", "err", tail(out)})
+			p.Checks = append(p.Checks, check{"mihomo -t", "warn", "конфиг ещё не записан, нажми «Применить»"})
+		} else if out, err := s.coreCheck(s.cfg.OutPath); err != nil {
+			p.Checks = append(p.Checks, check{"mihomo -t", "err", tail(out)})
 		} else {
-			p.Checks = append(p.Checks, check{"sing-box check", "ok", "текущий конфиг валиден"})
+			p.Checks = append(p.Checks, check{"mihomo -t", "ok", "текущий конфиг валиден"})
 		}
 	}
 
@@ -312,6 +312,11 @@ func (s *Server) buildPage() pageData {
 		p.Checks = append(p.Checks, check{"Reload", "ok", "после Apply: " + s.cfg.ReloadCmd})
 	}
 	return p
+}
+
+// coreCheck запускает `mihomo -t` в каталоге конфига (там же mihomo держит свои данные).
+func (s *Server) coreCheck(cfgPath string) ([]byte, error) {
+	return exec.Command(s.cfg.CoreBin, "-t", "-d", filepath.Dir(cfgPath), "-f", cfgPath).CombinedOutput()
 }
 
 func (s *Server) render(w http.ResponseWriter, p pageData) {
