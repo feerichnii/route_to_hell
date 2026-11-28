@@ -115,3 +115,42 @@ func TestValidateAcceptsRealDomains(t *testing.T) {
 		}
 	}
 }
+
+func TestCIDRNormalizeAndValidate(t *testing.T) {
+	for in, want := range map[string]string{
+		"91.108.4.0/22":  "91.108.4.0/22",
+		" 10.1.2.3/8 ":   "10.0.0.0/8",
+		"1.2.3.4":        "1.2.3.4/32",
+		"2001:db8::1/32": "2001:db8::/32",
+		"2001:db8::1":    "2001:db8::1/128",
+		"::ffff:1.2.3.4": "1.2.3.4/32",
+	} {
+		f := Seed(RoleEgress)
+		f.Rules = []Rule{{Match: MatchIPCIDR, Value: in, Outbound: OutDirect}}
+		if err := Validate(f); err != nil {
+			t.Errorf("%q: %v", in, err)
+			continue
+		}
+		if got := f.Rules[0].Value; got != want {
+			t.Errorf("%q → %q, want %q", in, got, want)
+		}
+	}
+	for _, bad := range []string{"1.2.3.0/33", "1.2.3/24", "chatgpt.com", "1.2.3.0/24,REJECT", "fe80::1%eth0/64", ""} {
+		f := Seed(RoleEgress)
+		f.Rules = []Rule{{Match: MatchIPCIDR, Value: bad, Outbound: OutDirect}}
+		if err := Validate(f); err == nil {
+			t.Errorf("CIDR %q должен быть отклонён", bad)
+		}
+	}
+}
+
+func TestCIDRDuplicateAfterNormalize(t *testing.T) {
+	f := Seed(RoleEgress)
+	f.Rules = []Rule{
+		{Match: MatchIPCIDR, Value: "10.0.0.0/8", Outbound: OutDirect},
+		{Match: MatchIPCIDR, Value: "10.9.9.9/8", Outbound: OutDirect},
+	}
+	if err := Validate(f); err == nil {
+		t.Fatal("10.9.9.9/8 и 10.0.0.0/8 — одна сеть, ожидался дубликат")
+	}
+}

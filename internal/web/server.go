@@ -35,6 +35,7 @@ type Config struct {
 	ReloadCmd   string        // опционально: вызывается после успешного Apply
 	IPRoyal     *render.Proxy // egress
 	EgressSocks string        // ingress: host:port egress SOCKS5
+	SocksPort   int           // SOCKS5-вход mihomo на 127.0.0.1; 0 — 1080
 	// AllowedHosts — дополнительные имена в заголовке Host, кроме loopback
 	// (localhost, 127.0.0.0/8, ::1). Нужно только при RULESD_ALLOW_REMOTE=1.
 	AllowedHosts []string
@@ -268,7 +269,7 @@ func (s *Server) apply() error {
 	if err != nil {
 		return err
 	}
-	cfgYAML, err := render.Render(f, render.Options{IPRoyal: s.cfg.IPRoyal, EgressSocks: s.cfg.EgressSocks})
+	cfgYAML, err := render.Render(f, s.renderOptions())
 	if err != nil {
 		return err
 	}
@@ -316,6 +317,10 @@ func (s *Server) apply() error {
 		return fmt.Errorf("reload упал (%s); прежний конфиг возвращён, но его reload тоже упал — mihomo может быть остановлен: %s", tail(out), tail(out2))
 	}
 	return fmt.Errorf("reload упал, прежний конфиг возвращён и перезагружен: %s", tail(out))
+}
+
+func (s *Server) renderOptions() render.Options {
+	return render.Options{IPRoyal: s.cfg.IPRoyal, EgressSocks: s.cfg.EgressSocks, SocksPort: s.cfg.SocksPort}
 }
 
 func (s *Server) reload() ([]byte, error) {
@@ -372,7 +377,7 @@ func (s *Server) buildPage() pageData {
 		RulesPath:  s.cfg.RulesPath,
 		OutPath:    s.cfg.OutPath,
 		Outbounds:  rules.Outbounds(s.cfg.Role),
-		MatchTypes: []string{string(rules.MatchDomainSuffix), string(rules.MatchDomain)},
+		MatchTypes: matchTypeNames(),
 		Flash:      s.flash,
 		FlashError: s.flashErr,
 		LastApply:  "никогда",
@@ -407,7 +412,7 @@ func (s *Server) buildPage() pageData {
 		p.Checks = append(p.Checks, check{"IPRoyal", "warn", "не используется в этой роли"})
 	}
 
-	if cfgYAML, err := render.Render(f, render.Options{IPRoyal: s.cfg.IPRoyal, EgressSocks: s.cfg.EgressSocks}); err != nil {
+	if cfgYAML, err := render.Render(f, s.renderOptions()); err != nil {
 		p.Checks = append(p.Checks, check{"Рендер mihomo", "err", err.Error()})
 	} else {
 		p.Checks = append(p.Checks, check{"Рендер mihomo", "ok", fmt.Sprintf("%d байт (в памяти)", len(cfgYAML))})
@@ -455,6 +460,14 @@ func (s *Server) redirect(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) setFlash(msg string, isErr bool) {
 	s.flash, s.flashErr = msg, isErr
+}
+
+func matchTypeNames() []string {
+	out := make([]string, 0, len(rules.MatchTypes))
+	for _, m := range rules.MatchTypes {
+		out = append(out, string(m))
+	}
+	return out
 }
 
 func needsOutbound(f *rules.File, out string) bool {

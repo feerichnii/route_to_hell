@@ -23,7 +23,8 @@ func main() {
 	outPath := flag.String("out", envOr("RULESD_OUT", "/etc/selfvpn/mihomo.yaml"), "куда писать конфиг mihomo")
 	core := flag.String("core", envOr("RULESD_CORE", ""), "путь к mihomo (для проверки -t)")
 	reload := flag.String("reload", envOr("RULESD_RELOAD_CMD", ""), "команда после успешного apply, например systemctl restart selfvpn-mihomo")
-	egressSocks := flag.String("egress-socks", envOr("RULESD_EGRESS_SOCKS", "127.0.0.1:16154"), "ingress: SOCKS5 egress")
+	socksPort := flag.Int("socks-port", envInt("RULESD_SOCKS_PORT", 1080), "SOCKS5-вход mihomo на 127.0.0.1 (сюда приходит ssh -L)")
+	egressSocks := flag.String("egress-socks", envOr("RULESD_EGRESS_SOCKS", "127.0.0.1:16154"), "ingress: SOCKS5 egress (локальный конец ssh -L до mihomo на egress)")
 	flag.Parse()
 
 	cfg := web.Config{
@@ -34,6 +35,7 @@ func main() {
 		CoreBin:     *core,
 		ReloadCmd:   *reload,
 		EgressSocks: *egressSocks,
+		SocksPort:   *socksPort,
 		IPRoyal:     iproyalFromEnv(),
 	}
 	if v := os.Getenv("RULESD_ALLOWED_HOSTS"); v != "" {
@@ -82,6 +84,16 @@ func iproyalFromEnv() *render.Proxy {
 		Username: u.User.Username(),
 		Password: pass,
 	}
+}
+
+func envInt(k string, def int) int {
+	if v := os.Getenv(k); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			return n
+		}
+		log.Printf("rulesd: %s=%q не число, беру %d", k, v, def)
+	}
+	return def
 }
 
 func envOr(k, def string) string {

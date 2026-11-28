@@ -4,6 +4,7 @@ package rules
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,13 +24,17 @@ type MatchType string
 const (
 	MatchDomain       MatchType = "domain"
 	MatchDomainSuffix MatchType = "domain_suffix"
+	MatchIPCIDR       MatchType = "ip_cidr" // IPv4 или IPv6, например 91.108.4.0/22
 )
+
+// MatchTypes — все типы правил в порядке показа в UI.
+var MatchTypes = []MatchType{MatchDomainSuffix, MatchDomain, MatchIPCIDR}
 
 // Outbound — куда уходит трафик. Набор зависит от роли.
 const (
 	OutDirect  = "direct"
-	OutIPRoyal = "iproyal" // egress: HTTP CONNECT по имени хоста
-	OutEgress  = "egress"  // ingress: дальше на egress (SOCKS5 через SSH)
+	OutIPRoyal = "iproyal" // egress: HTTP CONNECT по имени хоста (для ip_cidr — по IP)
+	OutEgress  = "egress"  // ingress: дальше на egress (SOCKS5 через ssh -L)
 )
 
 var allowedOutbounds = map[Role][]string{
@@ -81,6 +86,27 @@ func NormalizeValue(v string) string {
 	return v
 }
 
+// NormalizeCIDR приводит CIDR к каноническому виду сети: «10.1.2.3/8» → «10.0.0.0/8».
+// Голый IP без маски считается одиночным адресом (/32 или /128).
+func NormalizeCIDR(v string) (string, error) {
+	v = strings.TrimSpace(v)
+	if !strings.Contains(v, "/") {
+		ip, err := netip.ParseAddr(v)
+		if err != nil {
+			return "", fmt.Errorf("ожидается CIDR вида 1.2.3.0/24")
+		}
+		return netip.PrefixFrom(ip.Unmap(), ip.Unmap().BitLen()).String(), nil
+	}
+	pfx, err := netip.ParsePrefix(v)
+	if err != nil {
+		return "", fmt.Errorf("ожидается CIDR вида 1.2.3.0/24")
+	}
+	if pfx.Addr().Zone() != "" {
+		return "", fmt.Errorf("зона IPv6 недопустима")
+	}
+	return pfx.Masked().String(), nil
+}
+
 // ValidateDomain проверяет, что v — имя хоста (или суффикс) из ASCII-меток.
 // Значение подставляется в строку правила mihomo через запятую, поэтому
 // разрешено только [a-z0-9_-] и точки: ни запятых, ни пробелов, ни прочего.
@@ -130,12 +156,20 @@ func Validate(f *File) error {
 	seen := map[string]bool{}
 	for i := range f.Rules {
 		r := &f.Rules[i]
-		r.Value = NormalizeValue(r.Value)
-		if r.Match != MatchDomain && r.Match != MatchDomainSuffix {
+		switch r.Match {
+		case MatchDomain, MatchDomainSuffix:
+			r.Value = NormalizeValue(r.Value)
+			if err := ValidateDomain(r.Value); err != nil {
+				return fmt.Errorf("правило %d: некорректное значение %q: %w", i+1, r.Value, err)
+			}
+		case MatchIPCIDR:
+			v, err := NormalizeCIDR(r.Value)
+			if err != nil {
+				return fmt.Errorf("правило %d: некорректный CIDR %q: %w", i+1, r.Value, err)
+			}
+			r.Value = v
+		default:
 			return fmt.Errorf("правило %d: неизвестный match %q", i+1, r.Match)
-		}
-		if err := ValidateDomain(r.Value); err != nil {
-			return fmt.Errorf("правило %d: некорректное значение %q: %w", i+1, r.Value, err)
 		}
 		if !contains(allowedOutbounds[f.Role], r.Outbound) {
 			return fmt.Errorf("правило %d: outbound %q недопустим для роли %s", i+1, r.Outbound, f.Role)

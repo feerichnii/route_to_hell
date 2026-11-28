@@ -13,6 +13,7 @@ var testProxy = &Proxy{Host: "geo.iproyal.com", Port: 12321, Username: "u", Pass
 
 type parsed struct {
 	RedirPort   int    `yaml:"redir-port"`
+	TProxyPort  int    `yaml:"tproxy-port"`
 	SocksPort   int    `yaml:"socks-port"`
 	RoutingMark int    `yaml:"routing-mark"`
 	BindAddress string `yaml:"bind-address"`
@@ -41,8 +42,9 @@ func TestRenderEgress(t *testing.T) {
 	}
 	p := mustParse(t, out)
 
-	if p.RedirPort != DefaultRedirPort || p.RoutingMark != DefaultRoutingMark {
-		t.Fatalf("redir-port=%d routing-mark=%d", p.RedirPort, p.RoutingMark)
+	// весь трафик приходит через ssh -L в SOCKS5: прозрачных входов нет
+	if p.SocksPort != DefaultSocksPort || p.RedirPort != 0 || p.TProxyPort != 0 || p.RoutingMark != 0 {
+		t.Fatalf("socks=%d redir=%d tproxy=%d routing-mark=%d", p.SocksPort, p.RedirPort, p.TProxyPort, p.RoutingMark)
 	}
 	if p.BindAddress != "127.0.0.1" || p.AllowLAN {
 		t.Fatalf("прокси не должен слушать наружу: bind=%s allow-lan=%v", p.BindAddress, p.AllowLAN)
@@ -88,8 +90,8 @@ func TestRenderIngress(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := mustParse(t, out)
-	if p.SocksPort != DefaultSocksPort || p.RedirPort != 0 {
-		t.Fatalf("ingress: socks=%d redir=%d", p.SocksPort, p.RedirPort)
+	if p.SocksPort != DefaultSocksPort || p.RedirPort != 0 || p.BindAddress != "127.0.0.1" {
+		t.Fatalf("ingress: socks=%d redir=%d bind=%s", p.SocksPort, p.RedirPort, p.BindAddress)
 	}
 	if len(p.Proxies) != 1 || p.Proxies[0]["type"] != "socks5" || p.Proxies[0]["port"] != 16154 {
 		t.Fatalf("proxies: %v", p.Proxies)
@@ -122,5 +124,38 @@ func TestRenderRejectsCommaInjection(t *testing.T) {
 	f.Rules = []rules.Rule{{Match: rules.MatchDomainSuffix, Value: "evil.com,REJECT", Outbound: rules.OutDirect}}
 	if _, err := Render(f, Options{}); err == nil {
 		t.Fatal("значение с запятой не должно рендериться")
+	}
+}
+
+func TestRenderCustomSocksPort(t *testing.T) {
+	out, err := Render(rules.Seed(rules.RoleEgress), Options{IPRoyal: testProxy, SocksPort: 21080})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := mustParse(t, out); p.SocksPort != 21080 {
+		t.Fatalf("socks-port=%d", p.SocksPort)
+	}
+}
+
+func TestRenderCIDR(t *testing.T) {
+	f := rules.Seed(rules.RoleEgress)
+	f.Rules = []rules.Rule{
+		{Match: rules.MatchIPCIDR, Value: "91.108.4.0/22", Outbound: rules.OutIPRoyal},
+		{Match: rules.MatchIPCIDR, Value: "2001:67c:4e8::/48", Outbound: rules.OutDirect},
+		{Match: rules.MatchIPCIDR, Value: "10.1.2.3/8", Outbound: rules.OutDirect},
+	}
+	out, err := Render(f, Options{IPRoyal: testProxy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := mustParse(t, out).Rules
+	want := []string{
+		"IP-CIDR,91.108.4.0/22,iproyal,no-resolve",
+		"IP-CIDR6,2001:67c:4e8::/48,DIRECT,no-resolve",
+		"IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
+		"MATCH,DIRECT",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("rules:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
