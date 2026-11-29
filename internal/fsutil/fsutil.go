@@ -6,6 +6,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"strconv"
+	"syscall"
 )
 
 // WriteFileAtomic пишет data во временный файл рядом, выставляет права и подменяет path через rename:
@@ -64,4 +65,24 @@ func ChownGroup(path, group string) {
 		return
 	}
 	_ = os.Chown(path, -1, gid)
+}
+
+// Lock берёт эксклюзивную advisory-блокировку на файл path (создаёт его). Блокирует,
+// пока другой процесс rulesd не отпустит. Возвращает функцию снятия.
+func Lock(path string) (func(), error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return func() {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		f.Close()
+	}, nil
 }

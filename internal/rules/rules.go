@@ -2,6 +2,7 @@
 package rules
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -123,7 +124,8 @@ func ValidateDomain(v string) error {
 }
 
 // Validate проверяет файл целиком. Возвращает первую найденную ошибку.
-// allowed — имена выходов, известные узлу (node.Names()).
+// allowed — имена выходов, известные узлу (node.Names()); nil отключает эту проверку
+// (для старых записей истории, чьи выходы могли исчезнуть из node.yaml).
 func Validate(f *File, allowed []string) error {
 	if f == nil {
 		return errors.New("пустой файл правил")
@@ -131,7 +133,7 @@ func Validate(f *File, allowed []string) error {
 	if f.Role != RoleIngress && f.Role != RoleEgress {
 		return fmt.Errorf("неизвестная роль %q", f.Role)
 	}
-	if !contains(allowed, f.Default) {
+	if allowed != nil && !contains(allowed, f.Default) {
 		return fmt.Errorf("default %q не описан в node.yaml", f.Default)
 	}
 	seen := map[string]bool{}
@@ -152,7 +154,7 @@ func Validate(f *File, allowed []string) error {
 		default:
 			return fmt.Errorf("правило %d: неизвестный match %q", i+1, r.Match)
 		}
-		if !contains(allowed, r.Outbound) {
+		if allowed != nil && !contains(allowed, r.Outbound) {
 			return fmt.Errorf("правило %d: выход %q не описан в node.yaml", i+1, r.Outbound)
 		}
 		key := string(r.Match) + "|" + r.Value
@@ -193,6 +195,27 @@ func Read(path string, allowed []string) (*File, error) {
 	var f File
 	if err := yaml.Unmarshal(data, &f); err != nil {
 		return nil, fmt.Errorf("разбор %s: %w", path, err)
+	}
+	if f.Rules == nil {
+		f.Rules = []Rule{}
+	}
+	if err := Validate(&f, allowed); err != nil {
+		return nil, err
+	}
+	return &f, nil
+}
+
+// Parse разбирает YAML/JSON файла правил (без чтения с диска) и проверяет по allowed.
+// Если в данных нет role, подставляется defaultRole.
+func Parse(data []byte, defaultRole Role, allowed []string) (*File, error) {
+	var f File
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	if err := dec.Decode(&f); err != nil {
+		return nil, fmt.Errorf("разбор правил: %w", err)
+	}
+	if f.Role == "" {
+		f.Role = defaultRole
 	}
 	if f.Rules == nil {
 		f.Rules = []Rule{}

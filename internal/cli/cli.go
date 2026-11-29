@@ -142,6 +142,10 @@ func dispatch(ctx *Context, cmd string, args []string) (any, error) {
 		return dispatchRules(ctx, args)
 	case "node":
 		return dispatchNode(ctx, args)
+	case "route":
+		return cmdRoute(ctx, args)
+	case "diff":
+		return cmdDiff(ctx, args)
 	case "doctor":
 		return cmdDoctor(ctx, args)
 	case "help", "-h", "--help":
@@ -152,11 +156,13 @@ func dispatch(ctx *Context, cmd string, args []string) (any, error) {
 
 func dispatchRules(ctx *Context, args []string) (any, error) {
 	if len(args) == 0 {
-		return nil, usageError{"rules: нужна подкоманда (show)"}
+		return nil, usageError{"rules: нужна подкоманда (show, replace)"}
 	}
 	switch args[0] {
 	case "show":
 		return cmdRulesShow(ctx, args[1:])
+	case "replace":
+		return cmdRulesReplace(ctx, args[1:])
 	}
 	return nil, usageError{fmt.Sprintf("rules: неизвестная подкоманда %q", args[0])}
 }
@@ -164,7 +170,9 @@ func dispatchRules(ctx *Context, args []string) (any, error) {
 const usageText = `rulesd <команда> [--json]
   version
   node show | node set --file F [--if-revision REV]
-  rules show
+  rules show | rules replace --file F --if-revision REV
+  route HOST_OR_IP[:PORT]
+  diff
   doctor
   serve   (устаревший веб-интерфейс)`
 

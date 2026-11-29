@@ -73,6 +73,12 @@ func cmdNodeSet(ctx *Context, args []string) (any, error) {
 		return nil, apperr.Wrap(apperr.Validation, "node.yaml не проходит проверку", err)
 	}
 
+	unlock, err := ctx.lock()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
 	cur, err := loadNode(ctx)
 	if err != nil {
 		return nil, err

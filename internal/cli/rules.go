@@ -3,8 +3,10 @@ package cli
 import (
 	"errors"
 	"os"
+	"path/filepath"
 
 	"github.com/feerichnii/route_to_hell/internal/apperr"
+	"github.com/feerichnii/route_to_hell/internal/fsutil"
 	"github.com/feerichnii/route_to_hell/internal/node"
 	"github.com/feerichnii/route_to_hell/internal/rules"
 )
@@ -69,4 +71,76 @@ func cmdRulesShow(ctx *Context, args []string) (any, error) {
 		return nil, apperr.From(err)
 	}
 	return rulesShowResult{Revision: rev, Role: f.Role, Default: f.Default, Rules: f.Rules}, nil
+}
+
+type rulesReplaceResult struct {
+	Revision string `json:"revision"`
+	Changed  bool   `json:"changed"`
+}
+
+func (c *Context) lock() (func(), error) {
+	if _, err := os.Stat(c.Paths.Etc()); err != nil {
+		return nil, apperr.Newf(apperr.NotInstalled, "нет %s: узел не установлен", c.show(c.Paths.Etc()))
+	}
+	unlock, err := fsutil.Lock(filepath.Join(c.Paths.Etc(), ".lock"))
+	if err != nil {
+		return nil, apperr.Wrap(apperr.Permission, "не удалось взять блокировку", err)
+	}
+	return unlock, nil
+}
+
+// cmdRulesReplace целиком заменяет правила; без совпадения ревизии ничего не пишет.
+func cmdRulesReplace(ctx *Context, args []string) (any, error) {
+	fs := newFlags("rules replace")
+	file := fs.String("file", "", "YAML или JSON: default и rules")
+	ifRev := fs.String("if-revision", "", "ревизия, на которой основаны правки (из rules show)")
+	force := fs.Bool("force", false, "заменить без проверки ревизии")
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || *file == "" || (*ifRev == "" && !*force) {
+		return nil, usageError{"rules replace --file F --if-revision REV (или --force)"}
+	}
+	data, err := os.ReadFile(*file)
+	if err != nil {
+		return nil, apperr.Wrap(apperr.Validation, "не удалось прочитать --file", err)
+	}
+
+	unlock, err := ctx.lock()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
+	n, err := loadNode(ctx)
+	if err != nil {
+		return nil, err
+	}
+	cur, err := readRules(ctx, n)
+	if err != nil {
+		return nil, err
+	}
+	curRev, err := rules.Revision(cur)
+	if err != nil {
+		return nil, apperr.From(err)
+	}
+	if !*force && *ifRev != curRev {
+		return nil, apperr.New(apperr.RevisionConflict, "правила изменились с момента чтения").WithDetail("текущая ревизия " + curRev)
+	}
+
+	next, err := rules.Parse(data, n.Role, n.Names())
+	if err != nil {
+		return nil, apperr.Wrap(apperr.Validation, "правила не проходят проверку", err)
+	}
+	if next.Role != n.Role {
+		return nil, apperr.Newf(apperr.Validation, "роль в правилах (%s) не совпадает с узлом (%s)", next.Role, n.Role)
+	}
+	nextRev, err := rules.Revision(next)
+	if err != nil {
+		return nil, apperr.From(err)
+	}
+	if nextRev == curRev {
+		return rulesReplaceResult{Revision: curRev}, nil
+	}
+	if err := rules.Save(ctx.Paths.Rules(), next, n.Names()); err != nil {
+		return nil, apperr.Wrap(apperr.Internal, "не удалось записать rules.yaml", err)
+	}
+	return rulesReplaceResult{Revision: nextRev, Changed: true}, nil
 }
