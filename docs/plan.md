@@ -1,85 +1,124 @@
 ---
 name: Routing rules web UI
-overview: Два одинаковых control-plane приложения (Ingress/Egress) с web UI для правил по схеме с рисунка, плюс domain-aware выход в IPRoyal по HTTP CONNECT с именем хоста — иначе ChatGPT снова упрётся в запрет CONNECT по IP.
+overview: Два одинаковых control-plane приложения (Ingress/Egress) с web UI правил, весь трафик — SOCKS5 по ssh -L, на каждой ноде mihomo решает по домену или CIDR; AI-домены уходят в IPRoyal по HTTP CONNECT с именем хоста.
 todos:
   - id: phase0-rulesd
-    content: "Каркас rulesd: YAML rules + API + web UI + systemd, bind 127.0.0.1"
+    content: "Каркас rulesd: YAML rules + web UI + systemd, bind 127.0.0.1"
+    status: in_progress
+  - id: phase1-egress
+    content: "Egress: mihomo socks-port, AI → IPRoyal HTTP; ingress → egress через ssh -L до mihomo"
     status: pending
-  - id: phase1-mihomo-http
-    content: "Egress: mihomo domain→IPRoyal HTTP; вынести ChatGPT/Claude из socks-cidrs; rollback-скрипт"
+  - id: phase2-ingress
+    content: "Ingress: mihomo socks-port, ru → direct, остальное → egress; Mac через ssh -L"
     status: pending
-  - id: phase2-ingress-ru
-    content: "Ingress: правила *.ru→direct, default→egress; тот же UI"
-    status: pending
-  - id: phase3-docs-health
-    content: Импорт socks-cidrs, health в UI, README по ssh -L
+  - id: phase3-cleanup
+    content: "Импорт socks-cidrs в ip_cidr-правила, снос TUN/tun2socks, health в UI"
     status: pending
 isProject: false
 ---
 
 # План: Ingress/Egress с web UI правил
 
-Схема с рисунка (целевая):
-
 ```mermaid
 flowchart LR
-  Mac[Mac] -->|SSH SOCKS| Ingress
-  Ingress -->|"*.ru"| Inet1[Internet]
-  Ingress -->|SSH tunnel| Egress
-  Egress -->|chatgpt claude etc HTTP by domain| IPRoyal
-  Egress -->|other| Inet2[Internet]
+  Surge[Surge на Mac] -->|SOCKS5 + домен| L1["Mac 127.0.0.1:1080 (ssh -L)"]
+  Browser[Браузер] -->|SOCKS5 + домен| L1
+  L1 -->|SSH| IM["ingress: mihomo socks 127.0.0.1:1080"]
+  IM -->|"ru → DIRECT"| Inet1[Internet]
+  IM -->|"остальное → egress"| L2["ingress 127.0.0.1:16154 (ssh -L)"]
+  L2 -->|SSH| EM["egress: mihomo socks 127.0.0.1:1080"]
+  EM -->|"AI → iproyal, HTTP CONNECT по имени"| IPRoyal
+  EM -->|"остальное → DIRECT"| Inet2[Internet]
 ```
 
-Сейчас: relay гонит почти всё на egress; split на egress — **ipset + tun2socks по IP** ([`roles/egress/socks-cidrs.list`](roles/egress/socks-cidrs.list), [`tun2socks`](roles/egress/bin/selfvpn-tun2socks)). Это не умеет `CONNECT chatgpt.com` — только `CONNECT <ip>`, из‑за чего IPRoyal режет ChatGPT.
+Сейчас: relay гонит почти всё на egress через TUN; split на egress — **ipset + tun2socks по IP** ([`roles/egress/socks-cidrs.list`](roles/egress/socks-cidrs.list), [`tun2socks`](roles/egress/bin/selfvpn-tun2socks)). Это не умеет `CONNECT chatgpt.com` — только `CONNECT <ip>`, из-за чего IPRoyal режет ChatGPT.
 
 ## Решение (зафиксировано)
 
-- **Один бинарь / один стек**, роль задаётся конфигом: `ingress` | `egress`.
-- **Data plane:** [mihomo](https://github.com/MetaCubeX/mihomo) с правилами **по домену** и `sniffer.override-destination`; outbound в IPRoyal — **`http://`** (CONNECT с hostname). Остальной трафик — `direct`. (sing-box отвергнут: в 1.13+ нет подмены destination на sniffed-домен, CONNECT уходит по IP.)
-- **Control plane:** лёгкий web UI + API на каждой ноде (Go или Python FastAPI — дефолт **Go**, один static UI).
-- **Правила** в YAML на диске (`/etc/selfvpn/rules.yaml`), UI только редактирует и делает `apply` (reload mihomo / regenerate config). Без «магии» в iptables руками из браузера.
-- **UI bind:** только `127.0.0.1` + доступ с Mac через `ssh -L` (токен в заголовке). Не светить в интернет.
-- Ingress в вашей терминологии = текущий **relay**; Egress = текущий **egress**. Существующие TUN/SSH-линки и telemt **не ломаем** в первой итерации — UI и domain-split сажаем рядом, затем постепенно переводим AI-список с tun2socks.
+- **Никакого TUN.** Весь клиентский трафик — SOCKS5: Surge на Mac (и/или браузер) → `ssh -L` → mihomo на ingress → `ssh -L` → mihomo на egress. Прозрачного перехвата (iptables REDIRECT/TPROXY, ipset) нет и не нужно.
+- **Имя хоста доходит само.** Surge и браузер с удалённым резолвом передают в SOCKS5 домен (`ATYP=DOMAINNAME`), а не IP. Поэтому правила по домену работают как есть, и `CONNECT chatgpt.com:443` в IPRoyal получается естественно.
+- **Один бинарь / один стек**, роль задаётся конфигом: `ingress` | `egress`. Обе роли рендерят одинаковый вход — `socks-port` на `127.0.0.1`.
+- **Data plane:** [mihomo](https://github.com/MetaCubeX/mihomo). Outbound в IPRoyal — `http://` (CONNECT с hostname). Sniffer с `override-destination` оставлен страховкой: если клиент всё-таки пришлёт голый IP, mihomo подставит домен из SNI.
+- **Control plane:** `rulesd` на Go, UI на HTMX, правила в `/etc/selfvpn/rules.yaml`. UI только редактирует правила и делает apply (рендер → `mihomo -t` → замена → reload с откатом).
+- **UI bind:** только `127.0.0.1`, доступ с Mac через `ssh -L 8080:127.0.0.1:8080`. Сделано: проверка `Host` (DNS rebinding) и `Sec-Fetch-Site`/`Origin` (CSRF). Токен — позже.
 
 ## Модель правил
 
-**Ingress (`role: ingress`):**
-- `match: domain_suffix .ru` → `outbound: direct`
-- `match: default` → `outbound: egress` (как сейчас — в туннель на egress)
+Типы совпадения:
 
-**Egress (`role: egress`):**
-- `match: domain_suffix` / `domain` для `chatgpt.com`, `openai.com`, `claude.ai`, … → `outbound: iproyal-http`
-- `match: default` → `outbound: direct`
+| match | пример | рендер mihomo | когда срабатывает |
+|---|---|---|---|
+| `domain_suffix` | `chatgpt.com`, `ru` (`.ru`/`*.ru` нормализуются) | `DOMAIN-SUFFIX,chatgpt.com,…` | домен и все поддомены |
+| `domain` | `api.openai.com` | `DOMAIN,api.openai.com,…` | ровно этот домен |
+| `ip_cidr` | `91.108.4.0/22`, `2001:67c:4e8::/48`, `1.2.3.4` | `IP-CIDR[6],91.108.4.0/22,…,no-resolve` | соединение пришло **с IP** в этой сети |
 
-IPRoyal credentials брать из существующего [`/etc/selfvpn/env`](roles/egress/egress.conf.example) (`SOCKS5_URL` → тот же user/pass/host, схема `http://`).
+- Правила проверяются сверху вниз, первое совпадение побеждает; в конце `MATCH,<default>`.
+- `ip_cidr` рендерится с `no-resolve`: срабатывает на соединения, которые пришли с IP (Telegram, приложения с зашитыми адресами), и **не** резолвит домены ради проверки. Иначе каждое соединение по домену, дошедшее до CIDR-правила, вызывало бы DNS-запрос. Следствие: CIDR-правилом нельзя поймать сайт, который клиент открывает по имени, — для этого есть `domain`/`domain_suffix`.
+- `ip_cidr → iproyal` отправит в IPRoyal `CONNECT <ip>:443` — ровно то, что IPRoyal режет для части адресов Cloudflare. Для AI-сервисов используйте доменные правила.
+- CIDR приводится к виду сети (`10.1.2.3/8` → `10.0.0.0/8`), голый IP — к `/32` или `/128`; дубликаты ловятся после нормализации.
+
+**Ingress:** `domain_suffix ru → direct`, default `egress`.
+**Egress:** `domain_suffix chatgpt.com, openai.com, oaistatic.com, claude.ai, anthropic.com, claudeusercontent.com → iproyal`, default `direct`.
+
+IPRoyal credentials — из существующего [`/etc/selfvpn/env`](roles/egress/egress.conf.example) (`SOCKS5_URL` → тот же user/pass/host, схема `http://`).
+
+## Туннели: `ssh -L` до mihomo, не `ssh -D`
+
+`ssh -D` поднимает SOCKS **внутри sshd**: соединения в интернет открывает сам sshd, и mihomo с правилами вообще не участвует. На обоих плечах нужен проброс порта до SOCKS-входа mihomo:
+
+```bash
+# Mac → ingress (Surge и браузер смотрят в 127.0.0.1:1080 на Mac; 8080 — UI)
+ssh -N -L 1080:127.0.0.1:1080 -L 8080:127.0.0.1:8080 ingress
+
+# ingress → egress (rulesd -egress-socks 127.0.0.1:16154)
+ssh -N -L 16154:127.0.0.1:1080 egress
+```
+
+Для долгой жизни: systemd-юнит (или `autossh`) с `Restart=always`, в ssh — `ServerAliveInterval 15`, `ServerAliveCountMax 3`, `ExitOnForwardFailure yes`. На ingress это `selfvpn-link-egress.service`; на Mac — LaunchAgent или Surge-независимый `autossh`.
+
+## Настройки Surge
+
+1. **Петля.** Surge перехватывает весь трафик, включая сам `ssh` до ingress. Первым правилом: `IP-CIDR,<IP ingress>/32,DIRECT,no-resolve` (или `PROCESS-NAME,ssh,DIRECT`), иначе туннель не поднимется.
+2. **Домен, а не IP.** Политика с SOCKS должна получать имя хоста. В enhanced mode Surge использует fake-IP и отдаёт прокси домен. Проверка: в логе mihomo на ingress — `chatgpt.com:443`, а не `104.18.x.x:443`.
+3. **UDP.** SOCKS через `ssh -L` несёт только TCP. QUIC/HTTP3 не пройдёт — браузеры откатятся на TCP (это нормально). Звонки/игры/WebRTC по UDP через туннель не пойдут: в Surge явно выбрать поведение для UDP этой политики (`udp-policy-not-supported-behaviour`): `DIRECT` (UDP мимо туннеля, с IP Mac) или `REJECT` (не работает, но не утекает).
+4. **DNS.** С fake-IP и доменом в SOCKS резолв делают серверы: `ru` — ingress, остальное — egress.
+5. **Браузер напрямую в SOCKS:** Firefox — «Proxy DNS when using SOCKS v5»; Chromium с `--proxy-server=socks5://127.0.0.1:1080` резолвит удалённо сам.
 
 ## Фазы
 
-### Фаза 0 — каркас (без смены datapath)
-- Репозиторий: `apps/rulesd/` — API (`GET/PUT /api/rules`, `POST /api/apply`, `GET /api/status`) + минимальный web UI (списки правил, сохранить, применить).
-- Systemd unit `selfvpn-rulesd.service` для обеих ролей.
-- Apply пока только пишет YAML и умеет **validate**; datapath ещё старый.
+### Фаза 0 — каркас (сделано, кроме systemd)
+- `rulesd`: правила (domain/domain_suffix/ip_cidr), валидация по роли, рендер mihomo, Apply с `mihomo -t` и откатом, дашборд health.
+- Осталось: `deploy/selfvpn-rulesd.service` для обеих ролей.
 
-### Фаза 1 — Egress: ChatGPT/Claude через domain HTTP
-- Поднять mihomo на egress: `redir-port` на 127.0.0.1, iptables REDIRECT (PREROUTING с tun и OUTPUT) только для ipset с адресами AI; сокеты mihomo с `routing-mark`, исключённой из REDIRECT, чтобы не было петли.
-- Вынести OpenAI/Claude из [`socks-cidrs.list`](roles/egress/socks-cidrs.list) в rules → `iproyal-http`.
-- Проверка: `chatgpt.com` даёт 200 через cascade; Claude/Cursor/Office не регрессируют.
-- Rollback: unit stop + вернуть хосты в socks-cidrs + restart tun2socks (скрипт как раньше).
+### Фаза 1 — Egress: ChatGPT/Claude через IPRoyal по имени
+1. На egress: mihomo + `deploy/selfvpn-mihomo.service` (`mihomo -d /etc/selfvpn -f /etc/selfvpn/mihomo.yaml`, `Restart=on-failure`). `rulesd -role egress -core /usr/local/bin/mihomo -reload 'systemctl restart selfvpn-mihomo'`.
+2. На ingress: `ssh -L 16154:127.0.0.1:1080 egress` **вместо** нынешнего способа (если сейчас там `ssh -D` — заменить).
+3. Временно, до фазы 2: Mac → `ssh -L 1080:127.0.0.1:16154 ingress` — прямо в egress mihomo. Surge → SOCKS `127.0.0.1:1080`.
+4. Проверка:
+   - `curl -x socks5h://127.0.0.1:1080 -sv https://chatgpt.com` с Mac — не `PR_END_OF_FILE`, ответ от Cloudflare;
+   - лог mihomo на egress: `chatgpt.com:443 match DomainSuffix(chatgpt.com) using iproyal`;
+   - `curl -x socks5h://127.0.0.1:1080 https://ifconfig.me` — IP egress (default `direct`);
+   - Claude/Cursor/Office не регрессируют.
+5. Rollback: на Mac вернуть прежний SOCKS-туннель; на ingress — прежний линк на egress.
 
-### Фаза 2 — Ingress: правила `*.ru` → direct
-- На relay/ingress: правила «суффикс `.ru` → direct», остальное → egress tunnel.
-- UI те же экраны, другой набор outbound’ов.
-- Осторожно с DNS: резолв должен быть согласован с match (иначе «мимо» по IP).
+### Фаза 2 — Ingress: `ru → direct`
+1. На ingress: mihomo + rulesd `-role ingress -egress-socks 127.0.0.1:16154`.
+2. Mac → `ssh -L 1080:127.0.0.1:1080 ingress` (теперь в ingress mihomo).
+3. Проверка: `curl -x socks5h://127.0.0.1:1080 https://ifconfig.me` — IP egress; любой `.ru`-сервис, показывающий IP, — IP ingress; ChatGPT по-прежнему через IPRoyal.
 
-### Фаза 3 — полировка
-- Импорт текущего `socks-cidrs.list` в YAML.
-- Health в UI (IPRoyal HTTP probe, last apply, ошибки mihomo).
-- Документация в README + как открыть UI с Mac (`ssh -L 8080:127.0.0.1:8080`).
+### Фаза 3 — уборка
+- Импорт `socks-cidrs.list` в `ip_cidr`-правила (кнопка/команда `rulesd import`), чтобы ничего не потерять при сносе tun2socks.
+- Снести TUN-линк и tun2socks, когда весь трафик идёт через SOCKS и проверен.
+- Health в UI: SOCKS-вход mihomo слушает, линк ingress → egress жив (TCP-коннект к `egress-socks`), IPRoyal отвечает (HTTP-проба), последний apply и ошибки mihomo. Через `external-controller: 127.0.0.1:9090` (с `secret`) — живые соединения: домен → правило → outbound.
 
-## Что сознательно не делаем в первой поставке
+## Открытые вопросы
+- Sniffer с `override-destination` для соединений, пришедших с IP: после подмены на домен из SNI проверить на реальном mihomo, что `ip_cidr`-правила для такого соединения всё ещё срабатывают (а не только доменные). Если нет — выключать подмену для CIDR-сценариев через `sniffer.skip-domain` или отказаться от `parse-pure-ip`.
+- telemt: остаётся ли он и как ходит — если через тот же SOCKS, отдельной работы нет.
+
+## Что сознательно не делаем
+- Прозрачный перехват (TUN, iptables REDIRECT/TPROXY, ipset).
 - Публичный UI на 0.0.0.0 без auth.
-- Полная замена всего tun2socks/Azure tags одним махом.
-- Отдельные разные приложения на ingress и egress — один код, разные roles.
+- Разные приложения на ingress и egress — один код, разные роли.
 
 ## Критерий успеха
-С Mac через текущий cascade открывается `chatgpt.com` (не `PR_END_OF_FILE`), при этом в UI на egress видно правило `chatgpt → iproyal-http`, apply без SSH-ручного редактирования списков; SOCKS/tun2socks для остального списка жив или явно переведён.
+С Mac через Surge открывается `chatgpt.com` (не `PR_END_OF_FILE`), в UI на egress видно правило `chatgpt.com → iproyal`, правила меняются и применяются из UI без ручного SSH-редактирования; TUN/tun2socks больше не нужны.

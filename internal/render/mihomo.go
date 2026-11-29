@@ -1,14 +1,17 @@
 // Package render превращает правила в конфиг mihomo (Clash Meta).
 //
-// Почему mihomo, а не sing-box: на egress трафик приходит прозрачно (по IP),
-// а IPRoyal отказывает в CONNECT по IP для части адресов Cloudflare. Нужно
-// подменить destination на домен из SNI. У mihomo это sniffer.override-destination,
-// у sing-box 1.13+ такой опции нет.
+// Обе роли принимают трафик одинаково: SOCKS5 на 127.0.0.1, куда приходит
+// ssh -L (Mac → ingress, ingress → egress). Клиенты (Surge, браузер) передают
+// в SOCKS5 имя хоста, поэтому правила по домену срабатывают без sniffing,
+// а CONNECT в IPRoyal уходит по имени. Sniffer с override-destination
+// оставлен как страховка для клиентов, которые всё же присылают голый IP:
+// IPRoyal отказывает в CONNECT по IP для части адресов Cloudflare.
 package render
 
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"strconv"
 
 	"gopkg.in/yaml.v3"
@@ -27,16 +30,11 @@ type Proxy struct {
 // Options — входные данные для рендера.
 type Options struct {
 	IPRoyal     *Proxy // egress: прокси iproyal
-	EgressSocks string // ingress: адрес SOCKS5 egress, например 127.0.0.1:16154
-	InboundPort int    // egress: redir-port, ingress: socks-port; 0 — по умолчанию
-	RoutingMark int    // egress: метка сокетов mihomo, чтобы iptables не зацикливал их; 0 — по умолчанию
+	EgressSocks string // ingress: адрес SOCKS5 egress (конец ssh -L), например 127.0.0.1:16154
+	SocksPort   int    // SOCKS5-вход mihomo на 127.0.0.1; 0 — DefaultSocksPort
 }
 
-const (
-	DefaultRedirPort   = 7892
-	DefaultSocksPort   = 1080
-	DefaultRoutingMark = 0x55
-)
+const DefaultSocksPort = 1080
 
 type proxyEntry struct {
 	Name     string `yaml:"name"`
@@ -64,9 +62,7 @@ type config struct {
 	LogLevel    string       `yaml:"log-level"`
 	AllowLAN    bool         `yaml:"allow-lan"`
 	BindAddress string       `yaml:"bind-address"`
-	RedirPort   int          `yaml:"redir-port,omitempty"`
-	SocksPort   int          `yaml:"socks-port,omitempty"`
-	RoutingMark int          `yaml:"routing-mark,omitempty"`
+	SocksPort   int          `yaml:"socks-port"`
 	Sniffer     sniffer      `yaml:"sniffer"`
 	Proxies     []proxyEntry `yaml:"proxies,omitempty"`
 	Rules       []string     `yaml:"rules"`
@@ -94,23 +90,9 @@ func Render(f *rules.File, opt Options) ([]byte, error) {
 		},
 	}
 
-	port := opt.InboundPort
-	switch f.Role {
-	case rules.RoleEgress:
-		if port == 0 {
-			port = DefaultRedirPort
-		}
-		cfg.RedirPort = port
-		mark := opt.RoutingMark
-		if mark == 0 {
-			mark = DefaultRoutingMark
-		}
-		cfg.RoutingMark = mark
-	case rules.RoleIngress:
-		if port == 0 {
-			port = DefaultSocksPort
-		}
-		cfg.SocksPort = port
+	cfg.SocksPort = opt.SocksPort
+	if cfg.SocksPort == 0 {
+		cfg.SocksPort = DefaultSocksPort
 	}
 
 	needed := map[string]bool{f.Default: true}
@@ -140,18 +122,32 @@ func Render(f *rules.File, opt Options) ([]byte, error) {
 	}
 
 	for _, r := range f.Rules {
-		cfg.Rules = append(cfg.Rules, fmt.Sprintf("%s,%s,%s", ruleType(r.Match), r.Value, target(r.Outbound)))
+		cfg.Rules = append(cfg.Rules, ruleLine(r))
 	}
 	cfg.Rules = append(cfg.Rules, "MATCH,"+target(f.Default))
 
 	return yaml.Marshal(cfg)
 }
 
-func ruleType(m rules.MatchType) string {
-	if m == rules.MatchDomain {
-		return "DOMAIN"
+// ruleLine строит строку правила mihomo. Значение уже проверено rules.Validate.
+//
+// CIDR-правила рендерятся с no-resolve: они срабатывают только на соединения,
+// пришедшие с IP (Telegram, приложения с зашитыми адресами). Без no-resolve
+// mihomo резолвил бы каждый домен, дошедший до такого правила, — лишняя
+// задержка и DNS-запрос на каждое соединение.
+func ruleLine(r rules.Rule) string {
+	switch r.Match {
+	case rules.MatchDomain:
+		return fmt.Sprintf("DOMAIN,%s,%s", r.Value, target(r.Outbound))
+	case rules.MatchIPCIDR:
+		kind := "IP-CIDR"
+		if pfx, err := netip.ParsePrefix(r.Value); err == nil && pfx.Addr().Is6() {
+			kind = "IP-CIDR6"
+		}
+		return fmt.Sprintf("%s,%s,%s,no-resolve", kind, r.Value, target(r.Outbound))
+	default:
+		return fmt.Sprintf("DOMAIN-SUFFIX,%s,%s", r.Value, target(r.Outbound))
 	}
-	return "DOMAIN-SUFFIX"
 }
 
 // target переводит наш outbound в имя цели mihomo.
