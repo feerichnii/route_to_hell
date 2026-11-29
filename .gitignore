@@ -8,3 +8,4 @@
 /mihomo.yaml
 /mihomo*.yaml
 .mihomo-*.yaml
+.env
