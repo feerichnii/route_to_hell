@@ -9,3 +9,6 @@
 /mihomo*.yaml
 .mihomo-*.yaml
 .env
+
+# локальная память инструмента Bolt
+.bolt/
