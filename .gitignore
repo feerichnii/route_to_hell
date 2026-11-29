@@ -1,6 +1,10 @@
 # бинарники и локальные конфиги рантайма
 /rulesd
 /bin/
-/sing-box.json
 /rules.yaml
 *.test
+
+# рендер mihomo содержит логин и пароль IPRoyal — никогда не коммитить
+/mihomo.yaml
+/mihomo*.yaml
+.mihomo-*.yaml

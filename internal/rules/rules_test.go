@@ -2,6 +2,7 @@ package rules
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -64,5 +65,92 @@ func TestLoadRejectsRoleMismatch(t *testing.T) {
 	}
 	if _, err := Load(path, RoleIngress); err == nil {
 		t.Fatal("ожидалась ошибка роли")
+	}
+}
+
+func TestNormalizeStripsWildcardAndLeadingDot(t *testing.T) {
+	for in, want := range map[string]string{
+		".ru":           "ru",
+		"*.ru":          "ru",
+		" *.Yandex.RU.": "yandex.ru",
+		"..ru":          "ru",
+	} {
+		if got := NormalizeValue(in); got != want {
+			t.Errorf("NormalizeValue(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Значение попадает в строку правила mihomo через запятую — запятая и прочее
+// не должны пройти, иначе можно дописать в правило свою цель/параметры.
+func TestValidateRejectsInjection(t *testing.T) {
+	for _, v := range []string{
+		"evil.com,REJECT",
+		"evil.com,iproyal",
+		"a.com\nMATCH,DIRECT",
+		"a..com",
+		"-a.com",
+		"a-.com",
+		"пример.рф",
+		"a.com#x",
+		"a com",
+		"host:443",
+		"a/b",
+		strings.Repeat("a", 64) + ".com",
+	} {
+		f := Seed(RoleEgress)
+		f.Rules = []Rule{{Match: MatchDomainSuffix, Value: v, Outbound: OutDirect}}
+		if err := Validate(f); err == nil {
+			t.Errorf("значение %q должно быть отклонено", v)
+		}
+	}
+}
+
+func TestValidateAcceptsRealDomains(t *testing.T) {
+	for _, v := range []string{"ru", "chatgpt.com", "xn--e1afmkfd.xn--p1ai", "_dmarc.example.org", "a-b.c0.io"} {
+		f := Seed(RoleEgress)
+		f.Rules = []Rule{{Match: MatchDomainSuffix, Value: v, Outbound: OutDirect}}
+		if err := Validate(f); err != nil {
+			t.Errorf("значение %q должно проходить: %v", v, err)
+		}
+	}
+}
+
+func TestCIDRNormalizeAndValidate(t *testing.T) {
+	for in, want := range map[string]string{
+		"91.108.4.0/22":  "91.108.4.0/22",
+		" 10.1.2.3/8 ":   "10.0.0.0/8",
+		"1.2.3.4":        "1.2.3.4/32",
+		"2001:db8::1/32": "2001:db8::/32",
+		"2001:db8::1":    "2001:db8::1/128",
+		"::ffff:1.2.3.4": "1.2.3.4/32",
+	} {
+		f := Seed(RoleEgress)
+		f.Rules = []Rule{{Match: MatchIPCIDR, Value: in, Outbound: OutDirect}}
+		if err := Validate(f); err != nil {
+			t.Errorf("%q: %v", in, err)
+			continue
+		}
+		if got := f.Rules[0].Value; got != want {
+			t.Errorf("%q → %q, want %q", in, got, want)
+		}
+	}
+	for _, bad := range []string{"1.2.3.0/33", "1.2.3/24", "chatgpt.com", "1.2.3.0/24,REJECT", "fe80::1%eth0/64", ""} {
+		f := Seed(RoleEgress)
+		f.Rules = []Rule{{Match: MatchIPCIDR, Value: bad, Outbound: OutDirect}}
+		if err := Validate(f); err == nil {
+			t.Errorf("CIDR %q должен быть отклонён", bad)
+		}
+	}
+}
+
+func TestCIDRDuplicateAfterNormalize(t *testing.T) {
+	f := Seed(RoleEgress)
+	f.Rules = []Rule{
+		{Match: MatchIPCIDR, Value: "10.0.0.0/8", Outbound: OutDirect},
+		{Match: MatchIPCIDR, Value: "10.9.9.9/8", Outbound: OutDirect},
+	}
+	if err := Validate(f); err == nil {
+		t.Fatal("10.9.9.9/8 и 10.0.0.0/8 — одна сеть, ожидался дубликат")
 	}
 }
