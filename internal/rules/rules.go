@@ -2,6 +2,8 @@
 package rules
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -48,15 +50,15 @@ var defaultOutbound = map[Role]string{
 }
 
 type Rule struct {
-	Match    MatchType `yaml:"match"`
-	Value    string    `yaml:"value"`
-	Outbound string    `yaml:"outbound"`
+	Match    MatchType `yaml:"match" json:"match"`
+	Value    string    `yaml:"value" json:"value"`
+	Outbound string    `yaml:"outbound" json:"outbound"`
 }
 
 type File struct {
-	Role    Role   `yaml:"role"`
-	Default string `yaml:"default"`
-	Rules   []Rule `yaml:"rules"`
+	Role    Role   `yaml:"role" json:"role"`
+	Default string `yaml:"default" json:"default"`
+	Rules   []Rule `yaml:"rules" json:"rules"`
 }
 
 // Outbounds возвращает допустимые outbound для роли.
@@ -201,6 +203,40 @@ func Load(path string, role Role) (*File, error) {
 		return nil, err
 	}
 	return &f, nil
+}
+
+// Read читает и проверяет файл правил, ничего не создавая.
+// Если файла нет, ошибка удовлетворяет errors.Is(err, os.ErrNotExist).
+func Read(path string) (*File, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var f File
+	if err := yaml.Unmarshal(data, &f); err != nil {
+		return nil, fmt.Errorf("разбор %s: %w", path, err)
+	}
+	if f.Rules == nil {
+		f.Rules = []Rule{}
+	}
+	if err := Validate(&f); err != nil {
+		return nil, err
+	}
+	return &f, nil
+}
+
+// Revision — sha256 канонического YAML проверенного файла правил.
+// Меняется при любом изменении роли, default или списка правил.
+func Revision(f *File) (string, error) {
+	if err := Validate(f); err != nil {
+		return "", err
+	}
+	data, err := yaml.Marshal(f)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(data)
+	return "sha256:" + hex.EncodeToString(sum[:]), nil
 }
 
 // Save атомарно пишет файл (через временный файл и rename).

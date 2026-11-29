@@ -1,0 +1,20 @@
+{
+  "ok": true,
+  "checks": [
+    {
+      "name": "root",
+      "status": "ok",
+      "detail": "rulesd запущен от root"
+    },
+    {
+      "name": "каталог /etc/selfvpn",
+      "status": "ok",
+      "detail": "права 0750"
+    },
+    {
+      "name": "rules.yaml",
+      "status": "ok",
+      "detail": "роль ingress, правил: 2"
+    }
+  ]
+}
