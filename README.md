@@ -36,7 +36,17 @@ IPRoyal отвечает `connection not allowed by ruleset` (SOCKS5) и `403` (
 - `internal/web` — дашборд (health, правила, добавить/удалить, default, Apply с откатом), защита от CSRF и DNS rebinding
 - `cmd/rulesd` — точка входа
 
-Не сделано (следующие фазы): systemd-юниты для rulesd, mihomo и ssh-линков; перевод линка ingress → egress на `ssh -L` до mihomo; `ru` на ingress; импорт `socks-cidrs.list` и снос TUN/tun2socks; auth для UI. Подробно — [docs/plan.md](docs/plan.md).
+Область: только VPN через цепочку SSH с ответвлениями трафика на узлах. Telegram/MTProto не поддерживается и в проект не переносится.
+
+Не сделано (следующие фазы):
+- systemd-юниты для rulesd, mihomo и ssh-линков, переход ingress → egress на `ssh -L` до mihomo, `ru → direct` на ingress;
+- надёжность: авто-рестарт всех звеньев, сквозная проба цепочки, fail-closed;
+- портал: дашборд цепочки, проверка маршрута домена, живые соединения, история apply с откатом, auth;
+- импорт `socks-cidrs.list`, снос TUN/tun2socks.
+
+Подробно — [docs/plan.md](docs/plan.md).
+
+Ограничение: через `ssh -L` проходит только TCP. QUIC откатывается на TCP, а UDP-звонки и игры через цепочку не идут.
 
 ## Запуск локально
 

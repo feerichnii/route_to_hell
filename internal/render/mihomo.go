@@ -132,7 +132,7 @@ func Render(f *rules.File, opt Options) ([]byte, error) {
 // ruleLine строит строку правила mihomo. Значение уже проверено rules.Validate.
 //
 // CIDR-правила рендерятся с no-resolve: они срабатывают только на соединения,
-// пришедшие с IP (Telegram, приложения с зашитыми адресами). Без no-resolve
+// пришедшие с IP (приложения с зашитыми адресами). Без no-resolve
 // mihomo резолвил бы каждый домен, дошедший до такого правила, — лишняя
 // задержка и DNS-запрос на каждое соединение.
 func ruleLine(r rules.Rule) string {
