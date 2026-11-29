@@ -3,6 +3,11 @@ package cli
 import (
 	"fmt"
 	"os"
+	"path/filepath"
+
+	"github.com/feerichnii/route_to_hell/internal/paths"
+	"github.com/feerichnii/route_to_hell/internal/system"
+	"github.com/feerichnii/route_to_hell/internal/units"
 )
 
 type check struct {
@@ -48,6 +53,10 @@ func cmdDoctor(ctx *Context, _ []string) (any, error) {
 		}
 	}
 
+	if _, err := os.Lstat(ctx.Paths.Current()); err == nil {
+		installChecks(ctx, add)
+	}
+
 	res := doctorResult{OK: true, Checks: cs}
 	for _, c := range cs {
 		if c.Status == "err" {
@@ -55,4 +64,30 @@ func cmdDoctor(ctx *Context, _ []string) (any, error) {
 		}
 	}
 	return res, nil
+}
+
+// installChecks — проверки установленного узла: бинарь, секреты, юниты и состояние службы.
+func installChecks(ctx *Context, add func(name, status, detail string)) {
+	if ver := mihomoVersion(ctx.Paths.MihomoBin()); ver != "" {
+		add("mihomo", "ok", ver)
+	} else {
+		add("mihomo", "err", "ядро не запускается: "+ctx.show(ctx.Paths.MihomoBin()))
+	}
+	if fi, err := os.Stat(ctx.Paths.Env()); err != nil {
+		add("env", "err", "нет "+ctx.show(ctx.Paths.Env()))
+	} else if fi.Mode().Perm()&0o007 != 0 {
+		add("env", "err", fmt.Sprintf("права %04o: секреты доступны всем, нужно 0640", fi.Mode().Perm()))
+	} else {
+		add("env", "ok", fmt.Sprintf("права %04o", fi.Mode().Perm()))
+	}
+	for _, name := range []string{units.MihomoName} {
+		if _, err := os.Stat(filepath.Join(ctx.Paths.Systemd(), name)); err != nil {
+			add("юнит "+name, "err", "файл юнита отсутствует")
+		}
+	}
+	if system.IsActive(paths.MihomoUnit) {
+		add("служба "+paths.MihomoUnit, "ok", "active")
+	} else {
+		add("служба "+paths.MihomoUnit, "err", "не запущена")
+	}
 }

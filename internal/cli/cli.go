@@ -31,8 +31,10 @@ type Env struct {
 	Geteuid func() int
 	// PortWait — сколько ждать SOCKS-порт после reload; 0 — 5 секунд.
 	PortWait time.Duration
-	Stdout   io.Writer
-	Stderr   io.Writer
+	// SkipPortCheck отключает проверку «порт занят» в install (для тестов).
+	SkipPortCheck bool
+	Stdout        io.Writer
+	Stderr        io.Writer
 }
 
 func (e Env) getenv(k string) string {
@@ -157,6 +159,10 @@ func dispatch(ctx *Context, cmd string, args []string) (any, error) {
 		return cmdRollback(ctx, args)
 	case "doctor":
 		return cmdDoctor(ctx, args)
+	case "install":
+		return cmdInstall(ctx, args)
+	case "uninstall":
+		return cmdUninstall(ctx, args)
 	case "help", "-h", "--help":
 		return nil, usageError{usageText}
 	}
@@ -186,6 +192,8 @@ const usageText = `rulesd <команда> [--json]
   history
   rollback ID
   doctor
+  install --role ingress|egress --release-dir DIR [--socks-port N]
+  uninstall [--purge]
   serve   (устаревший веб-интерфейс)`
 
 type errorBody struct {

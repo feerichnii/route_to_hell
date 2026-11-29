@@ -19,12 +19,13 @@ func run(t *testing.T, root string, args ...string) (int, string) {
 	t.Helper()
 	var out, errb bytes.Buffer
 	env := Env{
-		Version:  "0.3.0",
-		Getenv:   func(string) string { return "" },
-		Geteuid:  func() int { return 0 },
-		PortWait: 300 * time.Millisecond,
-		Stdout:   &out,
-		Stderr:   &errb,
+		Version:       "0.3.0",
+		Getenv:        func(string) string { return "" },
+		Geteuid:       func() int { return 0 },
+		PortWait:      300 * time.Millisecond,
+		SkipPortCheck: true,
+		Stdout:        &out,
+		Stderr:        &errb,
 	}
 	code := Main(append([]string{"--root", root}, args...), env)
 	return code, out.String()
