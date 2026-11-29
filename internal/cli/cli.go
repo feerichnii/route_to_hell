@@ -159,6 +159,10 @@ func dispatch(ctx *Context, cmd string, args []string) (any, error) {
 		return cmdRollback(ctx, args)
 	case "doctor":
 		return cmdDoctor(ctx, args)
+	case "link":
+		return dispatchLink(ctx, args)
+	case "status":
+		return cmdStatus(ctx, args)
 	case "install":
 		return cmdInstall(ctx, args)
 	case "uninstall":
@@ -194,6 +198,9 @@ const usageText = `rulesd <команда> [--json]
   doctor
   install --role ingress|egress --release-dir DIR [--socks-port N]
   uninstall [--purge]
+  link keygen | link authorize --name N --public-key KEY | link revoke --name N
+  link add --name N --host H --host-key-file F [...] | link remove --name N
+  status
   serve   (устаревший веб-интерфейс)`
 
 type errorBody struct {

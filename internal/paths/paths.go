@@ -5,15 +5,17 @@ package paths
 import "path/filepath"
 
 const (
-	ServiceUser    = "selfvpn"
-	LinkUser       = "selfvpn-link"
-	MihomoUnit     = "selfvpn-mihomo.service"
-	LinkUnitPrefix = "selfvpn-link@"
-	DefaultEtc     = "/etc/selfvpn"
-	DefaultLib     = "/usr/local/lib/selfvpn"
-	DefaultVar     = "/var/lib/selfvpn"
-	DefaultBinLink = "/usr/local/bin/rulesd"
-	DefaultSystemd = "/etc/systemd/system"
+	ServiceUser     = "selfvpn"
+	LinkUser        = "selfvpn-link"
+	MihomoUnit      = "selfvpn-mihomo.service"
+	LinkUnitPrefix  = "selfvpn-link@"
+	DefaultEtc      = "/etc/selfvpn"
+	DefaultLib      = "/usr/local/lib/selfvpn"
+	DefaultVar      = "/var/lib/selfvpn"
+	DefaultBinLink  = "/usr/local/bin/rulesd"
+	DefaultSystemd  = "/etc/systemd/system"
+	DefaultLinkHome = "/var/lib/selfvpn-link"
+	DefaultHostKey  = "/etc/ssh/ssh_host_ed25519_key.pub"
 )
 
 type Paths struct{ Root string }
@@ -37,3 +39,10 @@ func (p Paths) SSHDir() string     { return filepath.Join(p.Var(), ".ssh") }
 func (p Paths) LinkKey() string    { return filepath.Join(p.SSHDir(), "link_ed25519") }
 func (p Paths) KnownHosts() string { return filepath.Join(p.SSHDir(), "known_hosts") }
 func (p Paths) Systemd() string    { return p.abs(DefaultSystemd) }
+
+func (p Paths) LinkHome() string           { return p.abs(DefaultLinkHome) }
+func (p Paths) LinkSSHDir() string         { return filepath.Join(p.LinkHome(), ".ssh") }
+func (p Paths) AuthorizedKeys() string     { return filepath.Join(p.LinkSSHDir(), "authorized_keys") }
+func (p Paths) HostKeyPub() string         { return p.abs(DefaultHostKey) }
+func (p Paths) LinkEnv(name string) string { return filepath.Join(p.Links(), name+".env") }
+func LinkUnit(name string) string          { return LinkUnitPrefix + name + ".service" }

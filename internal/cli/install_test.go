@@ -38,9 +38,12 @@ case "$1" in
   restart) touch $S/active.$U;;
 esac
 exit 0`, state))
-	fakeBin(t, "id", fmt.Sprintf(`[ -f %s/user ]`, state))
-	fakeBin(t, "useradd", fmt.Sprintf(`echo "$@" > %s/useradd; touch %s/user`, state, state))
-	fakeBin(t, "userdel", fmt.Sprintf(`rm -f %s/user`, state))
+	fakeBin(t, "id", fmt.Sprintf(`[ -f %s/user.$2 ]`, state))
+	fakeBin(t, "useradd", fmt.Sprintf(`for a; do U=$a; done; echo "$@" >> %s/useradd; touch %s/user.$U`, state, state))
+	fakeBin(t, "usermod", fmt.Sprintf(`echo "$@" >> %s/usermod`, state))
+	fakeBin(t, "userdel", fmt.Sprintf(`rm -f %s/user.$1`, state))
+	fakeBin(t, "pkill", fmt.Sprintf(`echo "$@" >> %s/pkill`, state))
+	fakeBin(t, "journalctl", `echo "fake journal"`)
 	return &installEnv{root: t.TempDir(), state: state, port: ln.Addr().(*net.TCPAddr).Port}
 }
 
