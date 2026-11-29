@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/feerichnii/route_to_hell/internal/apperr"
 	"github.com/feerichnii/route_to_hell/internal/envfile"
@@ -28,8 +29,10 @@ type Env struct {
 	Version string
 	Getenv  func(string) string
 	Geteuid func() int
-	Stdout  io.Writer
-	Stderr  io.Writer
+	// PortWait — сколько ждать SOCKS-порт после reload; 0 — 5 секунд.
+	PortWait time.Duration
+	Stdout   io.Writer
+	Stderr   io.Writer
 }
 
 func (e Env) getenv(k string) string {
@@ -146,6 +149,12 @@ func dispatch(ctx *Context, cmd string, args []string) (any, error) {
 		return cmdRoute(ctx, args)
 	case "diff":
 		return cmdDiff(ctx, args)
+	case "apply":
+		return cmdApply(ctx, args)
+	case "history":
+		return cmdHistory(ctx, args)
+	case "rollback":
+		return cmdRollback(ctx, args)
 	case "doctor":
 		return cmdDoctor(ctx, args)
 	case "help", "-h", "--help":
@@ -173,6 +182,9 @@ const usageText = `rulesd <команда> [--json]
   rules show | rules replace --file F --if-revision REV
   route HOST_OR_IP[:PORT]
   diff
+  apply
+  history
+  rollback ID
   doctor
   serve   (устаревший веб-интерфейс)`
 

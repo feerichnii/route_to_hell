@@ -17,10 +17,10 @@ import (
 // KeepHistory — сколько применённых наборов правил хранится для отката.
 const KeepHistory = 20
 
-const idTimeLayout = "20060102T150405Z"
+const idTimeLayout = "20060102T150405.000Z"
 
 // ID записи истории: время применения (UTC) и первые 12 hex ревизии.
-var idRE = regexp.MustCompile(`^\d{8}T\d{6}Z-[0-9a-f]{12}$`)
+var idRE = regexp.MustCompile(`^\d{8}T\d{6}\.\d{3}Z-[0-9a-f]{12}$`)
 
 type Entry struct {
 	ID       string    `json:"id"`
@@ -54,7 +54,7 @@ func WriteHistory(dir string, f *rules.File, now time.Time) (Entry, error) {
 		return Entry{}, err
 	}
 	prune(dir, KeepHistory)
-	return Entry{ID: id, Revision: rev, At: now.Truncate(time.Second), Default: f.Default, Rules: len(f.Rules)}, nil
+	return Entry{ID: id, Revision: rev, At: now.Truncate(time.Millisecond), Default: f.Default, Rules: len(f.Rules)}, nil
 }
 
 func prune(dir string, keep int) {

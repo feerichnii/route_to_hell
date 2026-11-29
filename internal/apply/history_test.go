@@ -61,7 +61,7 @@ func TestHistoryKeepsLast20(t *testing.T) {
 
 func TestReadHistoryRejectsBadID(t *testing.T) {
 	dir := t.TempDir()
-	for _, id := range []string{"../etc/passwd", "20260101T000000Z-xyz", "", "20260101T000000Z-aaaaaaaaaaaa/../x"} {
+	for _, id := range []string{"../etc/passwd", "20260101T000000.000Z-xyz", "", "20260101T000000.000Z-aaaaaaaaaaaa/../x"} {
 		if _, _, err := ReadHistory(dir, id); err == nil {
 			t.Errorf("%q принят", id)
 		}

@@ -18,9 +18,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/feerichnii/route_to_hell/internal/apply"
 	"github.com/feerichnii/route_to_hell/internal/node"
 	"github.com/feerichnii/route_to_hell/internal/render"
 	"github.com/feerichnii/route_to_hell/internal/rules"
+	"github.com/feerichnii/route_to_hell/internal/system"
 )
 
 //go:embed templates/index.html
@@ -297,54 +299,17 @@ func (s *Server) apply() error {
 	if err != nil {
 		return err
 	}
-	cfgYAML, err := render.Render(n, f, s.renderOptions())
-	if err != nil {
-		return err
+	cfg := apply.Config{
+		OutPath:  s.cfg.OutPath,
+		CoreBin:  s.cfg.CoreBin,
+		FileMode: 0o600, // в конфиге пароль прокси
+		Getenv:   s.getenv,
 	}
-
-	if err := os.MkdirAll(filepath.Dir(s.cfg.OutPath), 0o700); err != nil {
-		return err
+	if s.cfg.ReloadCmd != "" {
+		cfg.Reload = s.reload
 	}
-	// Новый конфиг сначала во временный файл рядом: mihomo -t проверяет его,
-	// и только потом он атомарно заменяет рабочий.
-	tmpPath, err := writeTemp(s.cfg.OutPath, cfgYAML)
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmpPath)
-
-	if s.cfg.CoreBin != "" {
-		if out, err := s.coreCheck(tmpPath); err != nil {
-			return fmt.Errorf("mihomo -t не прошёл, конфиг не заменён: %s", tail(out))
-		}
-	}
-
-	prev, prevErr := os.ReadFile(s.cfg.OutPath)
-	if err := os.Rename(tmpPath, s.cfg.OutPath); err != nil {
-		return err
-	}
-
-	if s.cfg.ReloadCmd == "" {
-		return nil
-	}
-	out, err := s.reload()
-	if err == nil {
-		return nil
-	}
-
-	// Откат. Мало вернуть файл: после упавшего `systemctl restart` mihomo
-	// лежит, поэтому прежний конфиг надо ещё и перезагрузить.
-	if prevErr != nil {
-		_ = os.Remove(s.cfg.OutPath)
-		return fmt.Errorf("reload упал, нового конфига нет, прежнего не было — mihomo может быть остановлен: %s", tail(out))
-	}
-	if werr := writeAtomic(s.cfg.OutPath, prev); werr != nil {
-		return fmt.Errorf("reload упал (%s), и вернуть прежний конфиг не удалось: %v", tail(out), werr)
-	}
-	if out2, err2 := s.reload(); err2 != nil {
-		return fmt.Errorf("reload упал (%s); прежний конфиг возвращён, но его reload тоже упал — mihomo может быть остановлен: %s", tail(out), tail(out2))
-	}
-	return fmt.Errorf("reload упал, прежний конфиг возвращён и перезагружен: %s", tail(out))
+	_, err = apply.Apply(cfg, n, f)
+	return err
 }
 
 func (s *Server) renderOptions() render.Options {
@@ -353,49 +318,6 @@ func (s *Server) renderOptions() render.Options {
 
 func (s *Server) reload() ([]byte, error) {
 	return exec.Command("sh", "-c", s.cfg.ReloadCmd).CombinedOutput()
-}
-
-// writeTemp пишет data во временный файл (0600) в каталоге path и возвращает его имя.
-func writeTemp(path string, data []byte) (string, error) {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".mihomo-*.yaml")
-	if err != nil {
-		return "", err
-	}
-	name := tmp.Name()
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		os.Remove(name)
-		return "", err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		os.Remove(name)
-		return "", err
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		os.Remove(name)
-		return "", err
-	}
-	if err := tmp.Close(); err != nil {
-		os.Remove(name)
-		return "", err
-	}
-	return name, nil
-}
-
-// writeAtomic заменяет path содержимым data через временный файл и rename,
-// чтобы mihomo никогда не увидел наполовину записанный конфиг.
-func writeAtomic(path string, data []byte) error {
-	tmp, err := writeTemp(path, data)
-	if err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	return nil
 }
 
 func (s *Server) buildPage() pageData {
@@ -441,8 +363,8 @@ func (s *Server) buildPage() pageData {
 	default:
 		if _, err := os.Stat(s.cfg.OutPath); err != nil {
 			p.Checks = append(p.Checks, check{"mihomo -t", "warn", "конфиг ещё не записан, нажми «Применить»"})
-		} else if out, err := s.coreCheck(s.cfg.OutPath); err != nil {
-			p.Checks = append(p.Checks, check{"mihomo -t", "err", tail(out)})
+		} else if out, err := apply.CoreCheck(s.cfg.CoreBin, s.cfg.OutPath); err != nil {
+			p.Checks = append(p.Checks, check{"mihomo -t", "err", system.Tail(out)})
 		} else {
 			p.Checks = append(p.Checks, check{"mihomo -t", "ok", "текущий конфиг валиден"})
 		}
@@ -454,11 +376,6 @@ func (s *Server) buildPage() pageData {
 		p.Checks = append(p.Checks, check{"Reload", "ok", "после Apply: " + s.cfg.ReloadCmd})
 	}
 	return p
-}
-
-// coreCheck запускает `mihomo -t` в каталоге конфига (там же mihomo держит свои данные).
-func (s *Server) coreCheck(cfgPath string) ([]byte, error) {
-	return exec.Command(s.cfg.CoreBin, "-t", "-d", filepath.Dir(cfgPath), "-f", cfgPath).CombinedOutput()
 }
 
 func (s *Server) render(w http.ResponseWriter, p pageData) {
@@ -530,12 +447,4 @@ func requireLoopback(listen string) error {
 		return nil
 	}
 	return errors.New("listen не на loopback; для внешнего адреса задай RULESD_ALLOW_REMOTE=1 (без auth — не делать)")
-}
-
-func tail(b []byte) string {
-	s := strings.TrimSpace(string(b))
-	if len(s) > 800 {
-		s = "..." + s[len(s)-800:]
-	}
-	return s
 }
