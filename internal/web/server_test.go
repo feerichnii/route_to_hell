@@ -9,9 +9,16 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/feerichnii/route_to_hell/internal/render"
+	"github.com/feerichnii/route_to_hell/internal/node"
 	"github.com/feerichnii/route_to_hell/internal/rules"
 )
+
+func testEnv(k string) string {
+	if k == "PROXY_URL" {
+		return "http://u:p@proxy.example:8080"
+	}
+	return ""
+}
 
 func newTestServer(t *testing.T, reload string) (*Server, string) {
 	t.Helper()
@@ -22,7 +29,7 @@ func newTestServer(t *testing.T, reload string) (*Server, string) {
 		RulesPath: filepath.Join(dir, "rules.yaml"),
 		OutPath:   out,
 		ReloadCmd: reload,
-		Proxy:     &render.Proxy{Host: "proxy.example", Port: 8080, Username: "u", Password: "p"},
+		Getenv:    testEnv,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -82,7 +89,7 @@ func TestGuardBlocksCSRF(t *testing.T) {
 			t.Errorf("заголовки %v: код %d, want 403", hdr, rec.Code)
 		}
 	}
-	f, err := rules.Load(s.cfg.RulesPath, rules.RoleEgress)
+	_, f, err := s.loadRules()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +147,7 @@ func TestApplyRollbackReloadsPrevious(t *testing.T) {
 		RulesPath: filepath.Join(dir, "rules.yaml"),
 		OutPath:   out,
 		ReloadCmd: reload,
-		Proxy:     &render.Proxy{Host: "h", Port: 1},
+		Getenv:    testEnv,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -150,9 +157,10 @@ func TestApplyRollbackReloadsPrevious(t *testing.T) {
 	}
 	good, _ := os.ReadFile(out)
 
-	f, _ := rules.Load(s.cfg.RulesPath, rules.RoleEgress)
+	n := node.FromLegacy(rules.RoleEgress, 0, "")
+	f, _ := rules.Load(s.cfg.RulesPath, rules.RoleEgress, n.Names(), rules.OutDirect)
 	f.Rules = append(f.Rules, rules.Rule{Match: rules.MatchDomain, Value: "bad.example", Outbound: rules.OutDirect})
-	if err := rules.Save(s.cfg.RulesPath, f); err != nil {
+	if err := rules.Save(s.cfg.RulesPath, f, n.Names()); err != nil {
 		t.Fatal(err)
 	}
 	err = s.apply()

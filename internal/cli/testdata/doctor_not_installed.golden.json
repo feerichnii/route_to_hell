@@ -12,9 +12,9 @@
       "detail": "нет каталога: узел не установлен"
     },
     {
-      "name": "rules.yaml",
+      "name": "node.yaml",
       "status": "err",
-      "detail": "нет /etc/selfvpn/rules.yaml: узел не установлен"
+      "detail": "нет /etc/selfvpn/node.yaml: узел не установлен"
     }
   ]
 }

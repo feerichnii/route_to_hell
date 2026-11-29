@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/feerichnii/route_to_hell/internal/node"
 	"github.com/feerichnii/route_to_hell/internal/render"
 	"github.com/feerichnii/route_to_hell/internal/rules"
 )
@@ -28,14 +29,15 @@ var templateFS embed.FS
 // Config — настройки сервера.
 type Config struct {
 	Role        rules.Role
-	Listen      string        // по умолчанию 127.0.0.1:8080
-	RulesPath   string        // YAML с правилами
-	OutPath     string        // куда пишем конфиг mihomo (YAML)
-	CoreBin     string        // опционально: mihomo, для `mihomo -t`
-	ReloadCmd   string        // опционально: вызывается после успешного Apply
-	Proxy       *render.Proxy // egress: HTTP-прокси для outbound proxy
-	EgressSocks string        // ingress: host:port egress SOCKS5
-	SocksPort   int           // SOCKS5-вход mihomo на 127.0.0.1; 0 — 1080
+	Listen      string              // по умолчанию 127.0.0.1:8080
+	RulesPath   string              // YAML с правилами
+	OutPath     string              // куда пишем конфиг mihomo (YAML)
+	CoreBin     string              // опционально: mihomo, для `mihomo -t`
+	ReloadCmd   string              // опционально: вызывается после успешного Apply
+	NodePath    string              // node.yaml; по умолчанию рядом с RulesPath
+	EgressSocks string              // ingress: host:port egress SOCKS5 (только для создания node.yaml)
+	SocksPort   int                 // SOCKS5-вход mihomo; 0 — 1080 (только для создания node.yaml)
+	Getenv      func(string) string // PROXY_URL и MIHOMO_SECRET для выходов; nil — окружение процесса
 	// AllowedHosts — дополнительные имена в заголовке Host, кроме loopback
 	// (localhost, 127.0.0.0/8, ::1). Нужно только при RULESD_ALLOW_REMOTE=1.
 	AllowedHosts []string
@@ -78,6 +80,33 @@ type Server struct {
 	lastApply time.Time
 	flash     string
 	flashErr  bool
+}
+
+func (s *Server) nodePath() string {
+	if s.cfg.NodePath != "" {
+		return s.cfg.NodePath
+	}
+	return filepath.Join(filepath.Dir(s.cfg.RulesPath), "node.yaml")
+}
+
+func (s *Server) getenv(k string) string {
+	if s.cfg.Getenv != nil {
+		return s.cfg.Getenv(k)
+	}
+	return os.Getenv(k)
+}
+
+// loadRules читает node.yaml (создавая его из флагов при первом запуске) и rules.yaml.
+func (s *Server) loadRules() (*node.Node, *rules.File, error) {
+	n, err := node.LoadOrCreate(s.nodePath(), node.FromLegacy(s.cfg.Role, s.cfg.SocksPort, s.cfg.EgressSocks))
+	if err != nil {
+		return nil, nil, err
+	}
+	f, err := rules.Load(s.cfg.RulesPath, s.cfg.Role, n.Names(), n.DefaultOutbound())
+	if err != nil {
+		return nil, nil, err
+	}
+	return n, f, nil
 }
 
 // New создаёт сервер и проверяет конфиг на старте.
@@ -188,7 +217,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAdd(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	f, err := rules.Load(s.cfg.RulesPath, s.cfg.Role)
+	n, f, err := s.loadRules()
 	if err != nil {
 		s.setFlash(err.Error(), true)
 		s.redirect(w, r)
@@ -198,7 +227,7 @@ func (s *Server) handleAdd(w http.ResponseWriter, r *http.Request) {
 	value := r.FormValue("value")
 	outbound := r.FormValue("outbound")
 	f.Rules = append(f.Rules, rules.Rule{Match: match, Value: value, Outbound: outbound})
-	if err := rules.Save(s.cfg.RulesPath, f); err != nil {
+	if err := rules.Save(s.cfg.RulesPath, f, n.Names()); err != nil {
 		s.setFlash(err.Error(), true)
 	} else {
 		s.setFlash("Правило добавлено. Нажми «Применить», чтобы записать конфиг.", false)
@@ -209,7 +238,7 @@ func (s *Server) handleAdd(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	f, err := rules.Load(s.cfg.RulesPath, s.cfg.Role)
+	n, f, err := s.loadRules()
 	if err != nil {
 		s.setFlash(err.Error(), true)
 		s.redirect(w, r)
@@ -222,7 +251,7 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.Rules = append(f.Rules[:idx], f.Rules[idx+1:]...)
-	if err := rules.Save(s.cfg.RulesPath, f); err != nil {
+	if err := rules.Save(s.cfg.RulesPath, f, n.Names()); err != nil {
 		s.setFlash(err.Error(), true)
 	} else {
 		s.setFlash("Правило удалено. Нажми «Применить».", false)
@@ -233,14 +262,14 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDefault(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	f, err := rules.Load(s.cfg.RulesPath, s.cfg.Role)
+	n, f, err := s.loadRules()
 	if err != nil {
 		s.setFlash(err.Error(), true)
 		s.redirect(w, r)
 		return
 	}
 	f.Default = r.FormValue("default")
-	if err := rules.Save(s.cfg.RulesPath, f); err != nil {
+	if err := rules.Save(s.cfg.RulesPath, f, n.Names()); err != nil {
 		s.setFlash(err.Error(), true)
 	} else {
 		s.setFlash("Выход по умолчанию изменён. Нажми «Применить».", false)
@@ -264,11 +293,11 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apply() error {
-	f, err := rules.Load(s.cfg.RulesPath, s.cfg.Role)
+	n, f, err := s.loadRules()
 	if err != nil {
 		return err
 	}
-	cfgYAML, err := render.Render(f, s.renderOptions())
+	cfgYAML, err := render.Render(n, f, s.renderOptions())
 	if err != nil {
 		return err
 	}
@@ -319,7 +348,7 @@ func (s *Server) apply() error {
 }
 
 func (s *Server) renderOptions() render.Options {
-	return render.Options{Proxy: s.cfg.Proxy, EgressSocks: s.cfg.EgressSocks, SocksPort: s.cfg.SocksPort}
+	return render.Options{Getenv: s.getenv}
 }
 
 func (s *Server) reload() ([]byte, error) {
@@ -375,7 +404,6 @@ func (s *Server) buildPage() pageData {
 		Listen:     s.cfg.Listen,
 		RulesPath:  s.cfg.RulesPath,
 		OutPath:    s.cfg.OutPath,
-		Outbounds:  rules.Outbounds(s.cfg.Role),
 		MatchTypes: matchTypeNames(),
 		Flash:      s.flash,
 		FlashError: s.flashErr,
@@ -386,11 +414,12 @@ func (s *Server) buildPage() pageData {
 	}
 	s.flash, s.flashErr = "", false
 
-	f, err := rules.Load(s.cfg.RulesPath, s.cfg.Role)
+	n, f, err := s.loadRules()
 	if err != nil {
 		p.Checks = append(p.Checks, check{"Файл правил", "err", err.Error()})
 		return p
 	}
+	p.Outbounds = n.Names()
 	p.Default = f.Default
 	p.RulesCount = len(f.Rules)
 	for i, rl := range f.Rules {
@@ -398,17 +427,9 @@ func (s *Server) buildPage() pageData {
 	}
 	p.Checks = append(p.Checks, check{"Файл правил", "ok", fmt.Sprintf("%d правил, роль %s", len(f.Rules), f.Role)})
 
-	needsProxy := needsOutbound(f, rules.OutProxy)
-	switch {
-	case needsProxy && s.cfg.Proxy == nil:
-		p.Checks = append(p.Checks, check{"Прокси", "err", "правила используют proxy, но PROXY_URL/SOCKS5_URL не задан"})
-	case s.cfg.Proxy != nil:
-		p.Checks = append(p.Checks, check{"Прокси", "ok", fmt.Sprintf("%s:%d (пароль скрыт)", s.cfg.Proxy.Host, s.cfg.Proxy.Port)})
-	default:
-		p.Checks = append(p.Checks, check{"Прокси", "warn", "не задан — outbound proxy недоступен"})
-	}
+	p.Checks = append(p.Checks, s.proxyChecks(n, f)...)
 
-	if cfgYAML, err := render.Render(f, s.renderOptions()); err != nil {
+	if cfgYAML, err := render.Render(n, f, s.renderOptions()); err != nil {
 		p.Checks = append(p.Checks, check{"Рендер mihomo", "err", err.Error()})
 	} else {
 		p.Checks = append(p.Checks, check{"Рендер mihomo", "ok", fmt.Sprintf("%d байт (в памяти)", len(cfgYAML))})
@@ -466,16 +487,34 @@ func matchTypeNames() []string {
 	return out
 }
 
-func needsOutbound(f *rules.File, out string) bool {
-	if f.Default == out {
-		return true
-	}
+// proxyChecks проверяет выходы, чей URL берётся из переменной окружения.
+func (s *Server) proxyChecks(n *node.Node, f *rules.File) []check {
+	used := map[string]bool{f.Default: true}
 	for _, r := range f.Rules {
-		if r.Outbound == out {
-			return true
+		used[r.Outbound] = true
+	}
+	var out []check
+	for _, o := range n.Outbounds {
+		if o.FromEnv == "" {
+			continue
+		}
+		name := "Прокси " + o.Name
+		raw := s.getenv(o.FromEnv)
+		switch {
+		case raw == "" && used[o.Name]:
+			out = append(out, check{name, "err", "правила используют " + o.Name + ", но " + o.FromEnv + " не задан"})
+		case raw == "":
+			out = append(out, check{name, "warn", o.FromEnv + " не задан — выход " + o.Name + " недоступен"})
+		default:
+			pu, err := render.ParseProxyURL(raw)
+			if err != nil {
+				out = append(out, check{name, "err", err.Error()})
+				break
+			}
+			out = append(out, check{name, "ok", fmt.Sprintf("%s://%s:%d (пароль скрыт)", pu.Type, pu.Host, pu.Port)})
 		}
 	}
-	return false
+	return out
 }
 
 func requireLoopback(listen string) error {

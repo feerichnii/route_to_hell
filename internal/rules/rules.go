@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/feerichnii/route_to_hell/internal/fsutil"
+	"github.com/feerichnii/route_to_hell/internal/paths"
 )
 
 type Role string
@@ -32,22 +34,9 @@ const (
 // MatchTypes — все типы правил в порядке показа в UI.
 var MatchTypes = []MatchType{MatchDomainSuffix, MatchDomain, MatchIPCIDR}
 
-// Outbound — куда уходит трафик. Набор зависит от роли.
-const (
-	OutDirect = "direct" // в интернет с этого узла
-	OutProxy  = "proxy"  // egress: HTTP-прокси из PROXY_URL (CONNECT по имени хоста)
-	OutEgress = "egress" // ingress: дальше на egress (SOCKS5 через ssh -L)
-)
-
-var allowedOutbounds = map[Role][]string{
-	RoleIngress: {OutDirect, OutEgress},
-	RoleEgress:  {OutDirect, OutProxy},
-}
-
-var defaultOutbound = map[Role]string{
-	RoleIngress: OutEgress,
-	RoleEgress:  OutDirect,
-}
+// OutDirect — встроенный выход «в интернет с этого узла». Остальные выходы
+// описаны в node.yaml, и допустимые имена передаются в Validate.
+const OutDirect = "direct"
 
 type Rule struct {
 	Match    MatchType `yaml:"match" json:"match"`
@@ -61,14 +50,9 @@ type File struct {
 	Rules   []Rule `yaml:"rules" json:"rules"`
 }
 
-// Outbounds возвращает допустимые outbound для роли.
-func Outbounds(role Role) []string {
-	return allowedOutbounds[role]
-}
-
-// Seed возвращает пустой набор: куда что направлять, решает оператор в UI.
-func Seed(role Role) *File {
-	return &File{Role: role, Default: defaultOutbound[role], Rules: []Rule{}}
+// Seed возвращает пустой набор: куда что направлять, решает оператор.
+func Seed(role Role, defaultOutbound string) *File {
+	return &File{Role: role, Default: defaultOutbound, Rules: []Rule{}}
 }
 
 // NormalizeValue приводит домен к виду без пробелов, в нижнем регистре,
@@ -139,15 +123,16 @@ func ValidateDomain(v string) error {
 }
 
 // Validate проверяет файл целиком. Возвращает первую найденную ошибку.
-func Validate(f *File) error {
+// allowed — имена выходов, известные узлу (node.Names()).
+func Validate(f *File, allowed []string) error {
 	if f == nil {
 		return errors.New("пустой файл правил")
 	}
-	if _, ok := allowedOutbounds[f.Role]; !ok {
+	if f.Role != RoleIngress && f.Role != RoleEgress {
 		return fmt.Errorf("неизвестная роль %q", f.Role)
 	}
-	if !contains(allowedOutbounds[f.Role], f.Default) {
-		return fmt.Errorf("default %q недопустим для роли %s", f.Default, f.Role)
+	if !contains(allowed, f.Default) {
+		return fmt.Errorf("default %q не описан в node.yaml", f.Default)
 	}
 	seen := map[string]bool{}
 	for i := range f.Rules {
@@ -167,8 +152,8 @@ func Validate(f *File) error {
 		default:
 			return fmt.Errorf("правило %d: неизвестный match %q", i+1, r.Match)
 		}
-		if !contains(allowedOutbounds[f.Role], r.Outbound) {
-			return fmt.Errorf("правило %d: outbound %q недопустим для роли %s", i+1, r.Outbound, f.Role)
+		if !contains(allowed, r.Outbound) {
+			return fmt.Errorf("правило %d: выход %q не описан в node.yaml", i+1, r.Outbound)
 		}
 		key := string(r.Match) + "|" + r.Value
 		if seen[key] {
@@ -180,11 +165,11 @@ func Validate(f *File) error {
 }
 
 // Load читает YAML. Если файла нет — создаёт стартовый набор для роли и сохраняет его.
-func Load(path string, role Role) (*File, error) {
-	data, err := os.ReadFile(path)
+func Load(path string, role Role, allowed []string, defaultOutbound string) (*File, error) {
+	f, err := Read(path, allowed)
 	if errors.Is(err, os.ErrNotExist) {
-		f := Seed(role)
-		if err := Save(path, f); err != nil {
+		f = Seed(role, defaultOutbound)
+		if err := Save(path, f, allowed); err != nil {
 			return nil, err
 		}
 		return f, nil
@@ -192,22 +177,15 @@ func Load(path string, role Role) (*File, error) {
 	if err != nil {
 		return nil, err
 	}
-	var f File
-	if err := yaml.Unmarshal(data, &f); err != nil {
-		return nil, fmt.Errorf("разбор %s: %w", path, err)
-	}
 	if f.Role != role {
 		return nil, fmt.Errorf("в файле роль %q, а приложение запущено как %q", f.Role, role)
 	}
-	if err := Validate(&f); err != nil {
-		return nil, err
-	}
-	return &f, nil
+	return f, nil
 }
 
 // Read читает и проверяет файл правил, ничего не создавая.
 // Если файла нет, ошибка удовлетворяет errors.Is(err, os.ErrNotExist).
-func Read(path string) (*File, error) {
+func Read(path string, allowed []string) (*File, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -219,7 +197,7 @@ func Read(path string) (*File, error) {
 	if f.Rules == nil {
 		f.Rules = []Rule{}
 	}
-	if err := Validate(&f); err != nil {
+	if err := Validate(&f, allowed); err != nil {
 		return nil, err
 	}
 	return &f, nil
@@ -228,10 +206,11 @@ func Read(path string) (*File, error) {
 // Revision — sha256 канонического YAML проверенного файла правил.
 // Меняется при любом изменении роли, default или списка правил.
 func Revision(f *File) (string, error) {
-	if err := Validate(f); err != nil {
-		return "", err
+	c := *f
+	if c.Rules == nil {
+		c.Rules = []Rule{}
 	}
-	data, err := yaml.Marshal(f)
+	data, err := yaml.Marshal(&c)
 	if err != nil {
 		return "", err
 	}
@@ -239,31 +218,24 @@ func Revision(f *File) (string, error) {
 	return "sha256:" + hex.EncodeToString(sum[:]), nil
 }
 
-// Save атомарно пишет файл (через временный файл и rename).
-func Save(path string, f *File) error {
-	if err := Validate(f); err != nil {
-		return err
+// Marshal — канонический YAML файла правил после проверки.
+func Marshal(f *File, allowed []string) ([]byte, error) {
+	if err := Validate(f, allowed); err != nil {
+		return nil, err
 	}
-	data, err := yaml.Marshal(f)
+	if f.Rules == nil {
+		f.Rules = []Rule{}
+	}
+	return yaml.Marshal(f)
+}
+
+// Save атомарно пишет файл (0640, группа selfvpn, если есть).
+func Save(path string, f *File, allowed []string) error {
+	data, err := Marshal(f, allowed)
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".rules-*.yaml")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
+	return fsutil.WriteFileAtomic(path, data, 0o640, paths.ServiceUser)
 }
 
 func contains(list []string, v string) bool {

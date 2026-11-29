@@ -5,6 +5,7 @@ import (
 	"os"
 
 	"github.com/feerichnii/route_to_hell/internal/apperr"
+	"github.com/feerichnii/route_to_hell/internal/node"
 	"github.com/feerichnii/route_to_hell/internal/rules"
 )
 
@@ -15,22 +16,38 @@ type rulesShowResult struct {
 	Rules    []rules.Rule `json:"rules"`
 }
 
-// detectRole берёт роль из rules.yaml; пусто, если узел не установлен.
+// loadNode читает node.yaml; его отсутствие означает, что узел не установлен.
+func loadNode(ctx *Context) (*node.Node, error) {
+	n, err := node.Read(ctx.Paths.Node())
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return nil, apperr.Newf(apperr.NotInstalled, "нет %s: узел не установлен", ctx.show(ctx.Paths.Node()))
+	case err != nil:
+		return nil, apperr.Wrap(apperr.Validation, "node.yaml не проходит проверку", err)
+	}
+	return n, nil
+}
+
+// detectRole берёт роль из node.yaml; пусто, если узел не установлен.
 func detectRole(ctx *Context) rules.Role {
-	f, err := rules.Read(ctx.Paths.Rules())
+	n, err := node.Read(ctx.Paths.Node())
 	if err != nil {
 		return ""
 	}
-	return f.Role
+	return n.Role
 }
 
-func readRules(ctx *Context) (*rules.File, error) {
-	f, err := rules.Read(ctx.Paths.Rules())
+// readRules читает rules.yaml и проверяет его по выходам из node.yaml.
+func readRules(ctx *Context, n *node.Node) (*rules.File, error) {
+	f, err := rules.Read(ctx.Paths.Rules(), n.Names())
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		return nil, apperr.Newf(apperr.NotInstalled, "нет %s: узел не установлен", ctx.show(ctx.Paths.Rules()))
 	case err != nil:
 		return nil, apperr.Wrap(apperr.Validation, "rules.yaml не проходит проверку", err)
+	}
+	if f.Role != n.Role {
+		return nil, apperr.Newf(apperr.Validation, "роль в rules.yaml (%s) не совпадает с node.yaml (%s)", f.Role, n.Role)
 	}
 	return f, nil
 }
@@ -39,7 +56,11 @@ func cmdRulesShow(ctx *Context, args []string) (any, error) {
 	if len(args) != 0 {
 		return nil, usageError{"rules show не принимает аргументов"}
 	}
-	f, err := readRules(ctx)
+	n, err := loadNode(ctx)
+	if err != nil {
+		return nil, err
+	}
+	f, err := readRules(ctx, n)
 	if err != nil {
 		return nil, err
 	}

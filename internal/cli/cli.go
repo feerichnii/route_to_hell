@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/feerichnii/route_to_hell/internal/apperr"
+	"github.com/feerichnii/route_to_hell/internal/envfile"
 	"github.com/feerichnii/route_to_hell/internal/paths"
 )
 
@@ -47,8 +48,24 @@ func (e Env) euid() int {
 
 // Context передаётся каждой команде.
 type Context struct {
-	Env   Env
-	Paths paths.Paths
+	Env     Env
+	Paths   paths.Paths
+	envFile map[string]string
+}
+
+// getenv — переменные из /etc/selfvpn/env, затем окружение процесса.
+func (c *Context) getenv(k string) string {
+	if c.envFile == nil {
+		m, err := envfile.Load(c.Paths.Env())
+		if err != nil {
+			m = map[string]string{}
+		}
+		c.envFile = m
+	}
+	if v, ok := c.envFile[k]; ok {
+		return v
+	}
+	return c.Env.getenv(k)
 }
 
 // show убирает тестовый --root из пути, чтобы в сообщениях были настоящие пути.
@@ -123,6 +140,8 @@ func dispatch(ctx *Context, cmd string, args []string) (any, error) {
 		return cmdVersion(ctx, args)
 	case "rules":
 		return dispatchRules(ctx, args)
+	case "node":
+		return dispatchNode(ctx, args)
 	case "doctor":
 		return cmdDoctor(ctx, args)
 	case "help", "-h", "--help":
@@ -144,6 +163,7 @@ func dispatchRules(ctx *Context, args []string) (any, error) {
 
 const usageText = `rulesd <команда> [--json]
   version
+  node show | node set --file F [--if-revision REV]
   rules show
   doctor
   serve   (устаревший веб-интерфейс)`

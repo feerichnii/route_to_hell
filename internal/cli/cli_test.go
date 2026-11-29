@@ -68,6 +68,14 @@ func decodeError(t *testing.T, out string) map[string]any {
 	return v.Error
 }
 
+const sampleNode = `role: ingress
+socks_port: 1080
+outbounds:
+  - name: egress
+    type: socks5
+    address: 127.0.0.1:16154
+`
+
 const sampleRules = `role: ingress
 default: egress
 rules:
@@ -88,6 +96,7 @@ func installedRoot(t *testing.T) string {
 	if err := os.Chmod(p.Etc(), 0o750); err != nil {
 		t.Fatal(err)
 	}
+	writeFile(t, p.Node(), sampleNode, 0o640)
 	writeFile(t, p.Rules(), sampleRules, 0o640)
 	return root
 }

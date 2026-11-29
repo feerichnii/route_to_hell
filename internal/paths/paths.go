@@ -5,16 +5,15 @@ package paths
 import "path/filepath"
 
 const (
-	ServiceUser      = "selfvpn"
-	LinkUser         = "selfvpn-link"
-	MihomoUnit       = "selfvpn-mihomo.service"
-	LinkUnitPrefix   = "selfvpn-link@"
-	DefaultEtc       = "/etc/selfvpn"
-	DefaultLib       = "/usr/local/lib/selfvpn"
-	DefaultVar       = "/var/lib/selfvpn"
-	DefaultBinLink   = "/usr/local/bin/rulesd"
-	DefaultSystemd   = "/etc/systemd/system"
-	DefaultSocksPort = 1080
+	ServiceUser    = "selfvpn"
+	LinkUser       = "selfvpn-link"
+	MihomoUnit     = "selfvpn-mihomo.service"
+	LinkUnitPrefix = "selfvpn-link@"
+	DefaultEtc     = "/etc/selfvpn"
+	DefaultLib     = "/usr/local/lib/selfvpn"
+	DefaultVar     = "/var/lib/selfvpn"
+	DefaultBinLink = "/usr/local/bin/rulesd"
+	DefaultSystemd = "/etc/systemd/system"
 )
 
 type Paths struct{ Root string }

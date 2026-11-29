@@ -12,9 +12,14 @@
       "detail": "права 0750"
     },
     {
+      "name": "node.yaml",
+      "status": "ok",
+      "detail": "роль ingress, выходов: 1"
+    },
+    {
       "name": "rules.yaml",
       "status": "ok",
-      "detail": "роль ingress, правил: 2"
+      "detail": "правил: 2"
     }
   ]
 }

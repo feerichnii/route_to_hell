@@ -5,12 +5,10 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/feerichnii/route_to_hell/internal/render"
 	"github.com/feerichnii/route_to_hell/internal/rules"
 	"github.com/feerichnii/route_to_hell/internal/web"
 )
@@ -41,7 +39,8 @@ func runServe(ctx *Context, args []string) int {
 		ReloadCmd:   *reload,
 		EgressSocks: *egressSocks,
 		SocksPort:   *socksPort,
-		Proxy:       proxyFromEnv(env),
+		NodePath:    envOr(env, "RULESD_NODE", ctx.Paths.Node()),
+		Getenv:      serveGetenv(ctx),
 	}
 	if v := env.getenv("RULESD_ALLOWED_HOSTS"); v != "" {
 		cfg.AllowedHosts = strings.Split(v, ",")
@@ -65,32 +64,15 @@ func runServe(ctx *Context, args []string) int {
 	return exitOK
 }
 
-// proxyFromEnv читает PROXY_URL или SOCKS5_URL (scheme://user:pass@host:port).
-// Пароль в лог не выводится.
-func proxyFromEnv(env Env) *render.Proxy {
-	raw := env.getenv("PROXY_URL")
-	if raw == "" {
-		raw = env.getenv("SOCKS5_URL")
-	}
-	if raw == "" {
-		return nil
-	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" {
-		log.Printf("rulesd: PROXY_URL/SOCKS5_URL не разобран")
-		return nil
-	}
-	port, err := strconv.Atoi(u.Port())
-	if err != nil {
-		log.Printf("rulesd: порт прокси не разобран")
-		return nil
-	}
-	pass, _ := u.User.Password()
-	return &render.Proxy{
-		Host:     u.Hostname(),
-		Port:     port,
-		Username: u.User.Username(),
-		Password: pass,
+// serveGetenv отдаёт PROXY_URL (с запасным SOCKS5_URL из старых установок) и остальное из env-файла и окружения.
+func serveGetenv(ctx *Context) func(string) string {
+	base := ctx.getenv
+	return func(k string) string {
+		v := base(k)
+		if v == "" && k == "PROXY_URL" {
+			v = base("SOCKS5_URL")
+		}
+		return v
 	}
 }
 

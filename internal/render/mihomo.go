@@ -8,32 +8,34 @@
 package render
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
+	"net/url"
+	"os"
 	"strconv"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/feerichnii/route_to_hell/internal/node"
 	"github.com/feerichnii/route_to_hell/internal/rules"
 )
 
-// Proxy — HTTP-прокси для outbound proxy (CONNECT по имени хоста).
-type Proxy struct {
-	Host     string
-	Port     int
-	Username string
-	Password string
-}
-
 // Options — входные данные для рендера.
 type Options struct {
-	Proxy       *Proxy // egress: HTTP-прокси для outbound proxy
-	EgressSocks string // ingress: адрес SOCKS5 egress (конец ssh -L), например 127.0.0.1:16154
-	SocksPort   int    // SOCKS5-вход mihomo на 127.0.0.1; 0 — DefaultSocksPort
+	// Getenv отдаёт значения переменных для выходов с from_env (PROXY_URL)
+	// и MIHOMO_SECRET. nil — окружение процесса.
+	Getenv func(string) string
 }
 
-const DefaultSocksPort = 1080
+// Comment-метки в начале конфига: по ним `rulesd diff` узнаёт, из каких правил и какого
+// node.yaml собран работающий mihomo.yaml.
+const (
+	RulesRevisionKey = "selfvpn-rules-revision"
+	NodeRevisionKey  = "selfvpn-node-revision"
+)
 
 type proxyEntry struct {
 	Name     string `yaml:"name"`
@@ -42,6 +44,16 @@ type proxyEntry struct {
 	Port     int    `yaml:"port"`
 	Username string `yaml:"username,omitempty"`
 	Password string `yaml:"password,omitempty"`
+	TLS      bool   `yaml:"tls,omitempty"`
+}
+
+type groupEntry struct {
+	Name     string   `yaml:"name"`
+	Type     string   `yaml:"type"`
+	Proxies  []string `yaml:"proxies"`
+	URL      string   `yaml:"url"`
+	Interval int      `yaml:"interval"`
+	Strategy string   `yaml:"strategy,omitempty"`
 }
 
 type sniffPorts struct {
@@ -63,14 +75,70 @@ type config struct {
 	BindAddress string       `yaml:"bind-address"`
 	SocksPort   int          `yaml:"socks-port"`
 	Sniffer     sniffer      `yaml:"sniffer"`
+	Controller  string       `yaml:"external-controller,omitempty"`
+	Secret      string       `yaml:"secret,omitempty"`
 	Proxies     []proxyEntry `yaml:"proxies,omitempty"`
+	Groups      []groupEntry `yaml:"proxy-groups,omitempty"`
 	Rules       []string     `yaml:"rules"`
 }
 
-// Render строит YAML mihomo из правил.
-func Render(f *rules.File, opt Options) ([]byte, error) {
-	if err := rules.Validate(f); err != nil {
+// ProxyURL — разобранный URL прокси (PROXY_URL).
+type ProxyURL struct {
+	Type     string // http | socks5
+	TLS      bool
+	Host     string
+	Port     int
+	Username string
+	Password string
+}
+
+// ParseProxyURL разбирает scheme://user:pass@host:port. Схема определяет тип прокси:
+// http, https (HTTP-прокси поверх TLS), socks5/socks5h. Текст исходного URL в ошибки
+// не попадает: в нём пароль.
+func ParseProxyURL(raw string) (*ProxyURL, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" || u.Hostname() == "" {
+		return nil, errors.New("URL прокси не разобран (ожидается scheme://user:pass@host:port)")
+	}
+	p := &ProxyURL{Host: u.Hostname()}
+	var defPort int
+	switch strings.ToLower(u.Scheme) {
+	case "http":
+		p.Type, defPort = "http", 80
+	case "https":
+		p.Type, p.TLS, defPort = "http", true, 443
+	case "socks5", "socks5h":
+		p.Type, defPort = "socks5", 1080
+	default:
+		return nil, fmt.Errorf("схема %q не поддерживается (http, https, socks5)", u.Scheme)
+	}
+	p.Port = defPort
+	if ps := u.Port(); ps != "" {
+		n, err := strconv.Atoi(ps)
+		if err != nil || n < 1 || n > 65535 {
+			return nil, errors.New("порт прокси некорректен")
+		}
+		p.Port = n
+	}
+	p.Username = u.User.Username()
+	p.Password, _ = u.User.Password()
+	return p, nil
+}
+
+// Render строит YAML mihomo из узла и правил.
+func Render(n *node.Node, f *rules.File, opt Options) ([]byte, error) {
+	if err := n.Validate(); err != nil {
 		return nil, err
+	}
+	if f.Role != n.Role {
+		return nil, fmt.Errorf("роль в rules.yaml (%s) не совпадает с node.yaml (%s)", f.Role, n.Role)
+	}
+	if err := rules.Validate(f, n.Names()); err != nil {
+		return nil, err
+	}
+	getenv := opt.Getenv
+	if getenv == nil {
+		getenv = os.Getenv
 	}
 
 	cfg := config{
@@ -78,6 +146,7 @@ func Render(f *rules.File, opt Options) ([]byte, error) {
 		LogLevel:    "info",
 		AllowLAN:    false,
 		BindAddress: "127.0.0.1",
+		SocksPort:   n.SocksPort,
 		Sniffer: sniffer{
 			Enable:              true,
 			OverrideDestination: true, // CONNECT в прокси пойдёт по домену из SNI/Host
@@ -88,36 +157,55 @@ func Render(f *rules.File, opt Options) ([]byte, error) {
 			},
 		},
 	}
-
-	cfg.SocksPort = opt.SocksPort
-	if cfg.SocksPort == 0 {
-		cfg.SocksPort = DefaultSocksPort
+	if secret := getenv("MIHOMO_SECRET"); secret != "" {
+		cfg.Controller = fmt.Sprintf("127.0.0.1:%d", n.ControllerPort)
+		cfg.Secret = secret
 	}
 
-	needed := map[string]bool{f.Default: true}
-	for _, r := range f.Rules {
-		needed[r.Outbound] = true
-	}
+	needed := neededOutbounds(n, f)
+	skipped := map[string]error{}
 
-	if needed[rules.OutProxy] {
-		if opt.Proxy == nil {
-			return nil, fmt.Errorf("правила используют %s, но прокси не задан", rules.OutProxy)
+	for _, o := range n.Outbounds {
+		if o.IsGroup() {
+			continue
 		}
-		cfg.Proxies = append(cfg.Proxies, proxyEntry{
-			Name:     rules.OutProxy,
-			Type:     "http",
-			Server:   opt.Proxy.Host,
-			Port:     opt.Proxy.Port,
-			Username: opt.Proxy.Username,
-			Password: opt.Proxy.Password,
-		})
-	}
-	if needed[rules.OutEgress] {
-		host, p, err := splitHostPort(opt.EgressSocks)
+		pe, err := proxyEntryFor(o, getenv)
 		if err != nil {
-			return nil, fmt.Errorf("правила используют %s, но адрес egress задан неверно: %w", rules.OutEgress, err)
+			skipped[o.Name] = err
+			continue
 		}
-		cfg.Proxies = append(cfg.Proxies, proxyEntry{Name: rules.OutEgress, Type: "socks5", Server: host, Port: p})
+		cfg.Proxies = append(cfg.Proxies, pe)
+	}
+	// Группа с пропущенным участником пропускается сама, пока набор не перестанет меняться.
+	for changed := true; changed; {
+		changed = false
+		for _, o := range n.Outbounds {
+			if !o.IsGroup() || skipped[o.Name] != nil {
+				continue
+			}
+			for _, m := range o.Members {
+				if skipped[m] != nil {
+					skipped[o.Name] = fmt.Errorf("в группе %s недоступен участник %s", o.Name, m)
+					changed = true
+					break
+				}
+			}
+		}
+	}
+	for _, o := range n.Outbounds {
+		if err := skipped[o.Name]; err != nil && needed[o.Name] {
+			return nil, fmt.Errorf("правила используют %s: %w", o.Name, err)
+		}
+	}
+	for _, o := range n.Outbounds {
+		if !o.IsGroup() || skipped[o.Name] != nil {
+			continue
+		}
+		g := groupEntry{Name: o.Name, Type: o.Type, Proxies: o.Members, URL: o.CheckURL, Interval: o.Interval}
+		if o.Type == node.TypeLoadBalance {
+			g.Strategy = "consistent-hashing"
+		}
+		cfg.Groups = append(cfg.Groups, g)
 	}
 
 	for _, r := range f.Rules {
@@ -125,7 +213,85 @@ func Render(f *rules.File, opt Options) ([]byte, error) {
 	}
 	cfg.Rules = append(cfg.Rules, "MATCH,"+target(f.Default))
 
-	return yaml.Marshal(cfg)
+	body, err := yaml.Marshal(cfg)
+	if err != nil {
+		return nil, err
+	}
+	rr, err := rules.Revision(f)
+	if err != nil {
+		return nil, err
+	}
+	nr, err := n.Revision()
+	if err != nil {
+		return nil, err
+	}
+	head := fmt.Sprintf("# %s: %s\n# %s: %s\n", RulesRevisionKey, rr, NodeRevisionKey, nr)
+	return append([]byte(head), body...), nil
+}
+
+// Revisions достаёт из готового mihomo.yaml ревизии правил и узла (пусто, если меток нет).
+func Revisions(cfg []byte) (rulesRev, nodeRev string) {
+	for _, line := range strings.Split(string(cfg), "\n") {
+		if !strings.HasPrefix(line, "#") {
+			break
+		}
+		k, v, ok := strings.Cut(strings.TrimSpace(strings.TrimPrefix(line, "#")), ":")
+		if !ok {
+			continue
+		}
+		switch strings.TrimSpace(k) {
+		case RulesRevisionKey:
+			rulesRev = strings.TrimSpace(v)
+		case NodeRevisionKey:
+			nodeRev = strings.TrimSpace(v)
+		}
+	}
+	return rulesRev, nodeRev
+}
+
+// neededOutbounds — выходы, на которые ссылаются правила, с участниками групп.
+func neededOutbounds(n *node.Node, f *rules.File) map[string]bool {
+	needed := map[string]bool{}
+	var add func(name string)
+	add = func(name string) {
+		if needed[name] {
+			return
+		}
+		needed[name] = true
+		if o := n.Find(name); o != nil {
+			for _, m := range o.Members {
+				add(m)
+			}
+		}
+	}
+	add(f.Default)
+	for _, r := range f.Rules {
+		add(r.Outbound)
+	}
+	return needed
+}
+
+func proxyEntryFor(o node.Outbound, getenv func(string) string) (proxyEntry, error) {
+	if o.FromEnv != "" {
+		raw := getenv(o.FromEnv)
+		if raw == "" {
+			return proxyEntry{}, fmt.Errorf("переменная %s не задана", o.FromEnv)
+		}
+		p, err := ParseProxyURL(raw)
+		if err != nil {
+			return proxyEntry{}, fmt.Errorf("%s: %w", o.FromEnv, err)
+		}
+		return proxyEntry{Name: o.Name, Type: p.Type, Server: p.Host, Port: p.Port, Username: p.Username, Password: p.Password, TLS: p.TLS}, nil
+	}
+	host, port, err := splitHostPort(o.Address)
+	if err != nil {
+		return proxyEntry{}, err
+	}
+	pe := proxyEntry{Name: o.Name, Type: o.Type, Server: host, Port: port}
+	if o.Type == node.TypeHTTPS {
+		pe.Type, pe.TLS = "http", true
+	}
+	return pe, nil
 }
 
 // ruleLine строит строку правила mihomo. Значение уже проверено rules.Validate.

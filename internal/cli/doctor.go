@@ -36,10 +36,16 @@ func cmdDoctor(ctx *Context, _ []string) (any, error) {
 		add("каталог "+ctx.show(ctx.Paths.Etc()), "ok", fmt.Sprintf("права %04o", fi.Mode().Perm()))
 	}
 
-	if f, err := rulesCheck(ctx); err != nil {
-		add("rules.yaml", "err", err.Error())
+	n, err := loadNode(ctx)
+	if err != nil {
+		add("node.yaml", "err", err.Error())
 	} else {
-		add("rules.yaml", "ok", f)
+		add("node.yaml", "ok", fmt.Sprintf("роль %s, выходов: %d", n.Role, len(n.Outbounds)))
+		if f, err := readRules(ctx, n); err != nil {
+			add("rules.yaml", "err", err.Error())
+		} else {
+			add("rules.yaml", "ok", fmt.Sprintf("правил: %d", len(f.Rules)))
+		}
 	}
 
 	res := doctorResult{OK: true, Checks: cs}
@@ -49,12 +55,4 @@ func cmdDoctor(ctx *Context, _ []string) (any, error) {
 		}
 	}
 	return res, nil
-}
-
-func rulesCheck(ctx *Context) (string, error) {
-	f, err := readRules(ctx)
-	if err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("роль %s, правил: %d", f.Role, len(f.Rules)), nil
 }
