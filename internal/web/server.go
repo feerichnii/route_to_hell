@@ -33,7 +33,7 @@ type Config struct {
 	OutPath     string        // куда пишем конфиг mihomo (YAML)
 	CoreBin     string        // опционально: mihomo, для `mihomo -t`
 	ReloadCmd   string        // опционально: вызывается после успешного Apply
-	IPRoyal     *render.Proxy // egress
+	Proxy       *render.Proxy // egress: HTTP-прокси для outbound proxy
 	EgressSocks string        // ingress: host:port egress SOCKS5
 	SocksPort   int           // SOCKS5-вход mihomo на 127.0.0.1; 0 — 1080
 	// AllowedHosts — дополнительные имена в заголовке Host, кроме loopback
@@ -55,20 +55,19 @@ type ruleRow struct {
 }
 
 type pageData struct {
-	Role        string
-	Listen      string
-	RulesPath   string
-	OutPath     string
-	Default     string
-	Outbounds   []string
-	MatchTypes  []string
-	Rules       []ruleRow
-	Checks      []check
-	Flash       string
-	FlashError  bool
-	LastApply   string
-	RulesCount  int
-	IPRoyalHost string
+	Role       string
+	Listen     string
+	RulesPath  string
+	OutPath    string
+	Default    string
+	Outbounds  []string
+	MatchTypes []string
+	Rules      []ruleRow
+	Checks     []check
+	Flash      string
+	FlashError bool
+	LastApply  string
+	RulesCount int
 }
 
 // Server держит состояние на один процесс (один пользователь).
@@ -320,7 +319,7 @@ func (s *Server) apply() error {
 }
 
 func (s *Server) renderOptions() render.Options {
-	return render.Options{IPRoyal: s.cfg.IPRoyal, EgressSocks: s.cfg.EgressSocks, SocksPort: s.cfg.SocksPort}
+	return render.Options{Proxy: s.cfg.Proxy, EgressSocks: s.cfg.EgressSocks, SocksPort: s.cfg.SocksPort}
 }
 
 func (s *Server) reload() ([]byte, error) {
@@ -382,9 +381,6 @@ func (s *Server) buildPage() pageData {
 		FlashError: s.flashErr,
 		LastApply:  "никогда",
 	}
-	if s.cfg.IPRoyal != nil {
-		p.IPRoyalHost = fmt.Sprintf("%s:%d", s.cfg.IPRoyal.Host, s.cfg.IPRoyal.Port)
-	}
 	if !s.lastApply.IsZero() {
 		p.LastApply = s.lastApply.Format("2006-01-02 15:04:05")
 	}
@@ -402,14 +398,14 @@ func (s *Server) buildPage() pageData {
 	}
 	p.Checks = append(p.Checks, check{"Файл правил", "ok", fmt.Sprintf("%d правил, роль %s", len(f.Rules), f.Role)})
 
-	needsProxy := needsOutbound(f, rules.OutIPRoyal)
+	needsProxy := needsOutbound(f, rules.OutProxy)
 	switch {
-	case needsProxy && s.cfg.IPRoyal == nil:
-		p.Checks = append(p.Checks, check{"IPRoyal", "err", "правила используют iproyal, но SOCKS5_URL/IPROYAL_URL не задан"})
-	case s.cfg.IPRoyal != nil:
-		p.Checks = append(p.Checks, check{"IPRoyal", "ok", fmt.Sprintf("%s:%d (пароль скрыт)", s.cfg.IPRoyal.Host, s.cfg.IPRoyal.Port)})
+	case needsProxy && s.cfg.Proxy == nil:
+		p.Checks = append(p.Checks, check{"Прокси", "err", "правила используют proxy, но PROXY_URL/SOCKS5_URL не задан"})
+	case s.cfg.Proxy != nil:
+		p.Checks = append(p.Checks, check{"Прокси", "ok", fmt.Sprintf("%s:%d (пароль скрыт)", s.cfg.Proxy.Host, s.cfg.Proxy.Port)})
 	default:
-		p.Checks = append(p.Checks, check{"IPRoyal", "warn", "не используется в этой роли"})
+		p.Checks = append(p.Checks, check{"Прокси", "warn", "не задан — outbound proxy недоступен"})
 	}
 
 	if cfgYAML, err := render.Render(f, s.renderOptions()); err != nil {

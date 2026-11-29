@@ -24,7 +24,7 @@ type MatchType string
 const (
 	MatchDomain       MatchType = "domain"
 	MatchDomainSuffix MatchType = "domain_suffix"
-	MatchIPCIDR       MatchType = "ip_cidr" // IPv4 или IPv6, например 91.108.4.0/22
+	MatchIPCIDR       MatchType = "ip_cidr" // IPv4 или IPv6, например 203.0.113.0/24
 )
 
 // MatchTypes — все типы правил в порядке показа в UI.
@@ -32,14 +32,14 @@ var MatchTypes = []MatchType{MatchDomainSuffix, MatchDomain, MatchIPCIDR}
 
 // Outbound — куда уходит трафик. Набор зависит от роли.
 const (
-	OutDirect  = "direct"
-	OutIPRoyal = "iproyal" // egress: HTTP CONNECT по имени хоста (для ip_cidr — по IP)
-	OutEgress  = "egress"  // ingress: дальше на egress (SOCKS5 через ssh -L)
+	OutDirect = "direct" // в интернет с этого узла
+	OutProxy  = "proxy"  // egress: HTTP-прокси из PROXY_URL (CONNECT по имени хоста)
+	OutEgress = "egress" // ingress: дальше на egress (SOCKS5 через ssh -L)
 )
 
 var allowedOutbounds = map[Role][]string{
 	RoleIngress: {OutDirect, OutEgress},
-	RoleEgress:  {OutDirect, OutIPRoyal},
+	RoleEgress:  {OutDirect, OutProxy},
 }
 
 var defaultOutbound = map[Role]string{
@@ -64,15 +64,9 @@ func Outbounds(role Role) []string {
 	return allowedOutbounds[role]
 }
 
-// Seed возвращает стартовый набор правил для роли.
+// Seed возвращает пустой набор: куда что направлять, решает оператор в UI.
 func Seed(role Role) *File {
-	f := &File{Role: role, Default: defaultOutbound[role]}
-	if role == RoleEgress {
-		for _, d := range []string{"chatgpt.com", "openai.com", "oaistatic.com", "claude.ai", "anthropic.com", "claudeusercontent.com"} {
-			f.Rules = append(f.Rules, Rule{Match: MatchDomainSuffix, Value: d, Outbound: OutIPRoyal})
-		}
-	}
-	return f
+	return &File{Role: role, Default: defaultOutbound[role], Rules: []Rule{}}
 }
 
 // NormalizeValue приводит домен к виду без пробелов, в нижнем регистре,

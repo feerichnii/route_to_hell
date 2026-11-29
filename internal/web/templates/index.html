@@ -170,8 +170,8 @@
   .rule-value { color: var(--text); font: 12px var(--mono); }
   .out-pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border: 1px solid transparent; border-radius: 5px; font: 600 11px var(--mono); }
   .out-pill::before { width: 5px; height: 5px; border-radius: 50%; content: ""; }
-  .out-iproyal { color: var(--amber); background: var(--amber-soft); border-color: rgba(227, 167, 47, .25); }
-  .out-iproyal::before { background: var(--amber); }
+  .out-proxy { color: var(--amber); background: var(--amber-soft); border-color: rgba(227, 167, 47, .25); }
+  .out-proxy::before { background: var(--amber); }
   .out-egress { color: var(--blue); background: var(--blue-soft); border-color: rgba(76, 154, 255, .25); }
   .out-egress::before { background: var(--blue); }
   .out-direct { color: var(--green); background: var(--green-soft); border-color: rgba(72, 199, 116, .25); }
@@ -331,7 +331,7 @@
                 <tr>
                   <td class="hide-mobile"><span class="rule-type">{{.Match}}</span></td>
                   <td><span class="rule-value">{{.Value}}</span></td>
-                  <td><span class="out-pill {{if eq .Outbound "iproyal"}}out-iproyal{{else if eq .Outbound "egress"}}out-egress{{else if eq .Outbound "direct"}}out-direct{{else}}out-other{{end}}">{{.Outbound}}</span></td>
+                  <td><span class="out-pill {{if eq .Outbound "proxy"}}out-proxy{{else if eq .Outbound "egress"}}out-egress{{else if eq .Outbound "direct"}}out-direct{{else}}out-other{{end}}">{{.Outbound}}</span></td>
                   <td class="delete-cell"><form method="post" action="/rules/delete"><input type="hidden" name="index" value="{{.Index}}"><button class="danger" type="submit">Удалить</button></form></td>
                 </tr>
                 {{else}}
@@ -347,7 +347,7 @@
             <h3 class="editor-title">Добавить правило</h3>
             <form class="form-row" method="post" action="/rules/add">
               <select name="match" aria-label="Тип совпадения">{{range .MatchTypes}}<option value="{{.}}">{{.}}</option>{{end}}</select>
-              <input type="text" name="value" placeholder="chatgpt.com или 91.108.4.0/22" required aria-label="Значение правила">
+              <input type="text" name="value" placeholder="example.com или 203.0.113.0/24" required aria-label="Значение правила">
               <select name="outbound" aria-label="Маршрут">{{range .Outbounds}}<option value="{{.}}">{{.}}</option>{{end}}</select>
               <button class="primary" type="submit">Добавить</button>
             </form>

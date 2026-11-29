@@ -22,7 +22,7 @@ func newTestServer(t *testing.T, reload string) (*Server, string) {
 		RulesPath: filepath.Join(dir, "rules.yaml"),
 		OutPath:   out,
 		ReloadCmd: reload,
-		IPRoyal:   &render.Proxy{Host: "geo.iproyal.com", Port: 12321, Username: "u", Password: "p"},
+		Proxy:     &render.Proxy{Host: "proxy.example", Port: 8080, Username: "u", Password: "p"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -120,8 +120,8 @@ func TestApplyWritesConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), "DOMAIN-SUFFIX,chatgpt.com,iproyal") {
-		t.Fatalf("конфиг без правила:\n%s", data)
+	if !strings.Contains(string(data), "MATCH,DIRECT") {
+		t.Fatalf("конфиг без default:\n%s", data)
 	}
 	if fi, _ := os.Stat(out); fi.Mode().Perm() != 0o600 {
 		t.Fatalf("права конфига %v, want 0600 (там пароль)", fi.Mode().Perm())
@@ -140,7 +140,7 @@ func TestApplyRollbackReloadsPrevious(t *testing.T) {
 		RulesPath: filepath.Join(dir, "rules.yaml"),
 		OutPath:   out,
 		ReloadCmd: reload,
-		IPRoyal:   &render.Proxy{Host: "h", Port: 1},
+		Proxy:     &render.Proxy{Host: "h", Port: 1},
 	})
 	if err != nil {
 		t.Fatal(err)

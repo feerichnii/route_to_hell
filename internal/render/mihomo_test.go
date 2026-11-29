@@ -9,7 +9,13 @@ import (
 	"github.com/feerichnii/route_to_hell/internal/rules"
 )
 
-var testProxy = &Proxy{Host: "geo.iproyal.com", Port: 12321, Username: "u", Password: "p"}
+var testProxy = &Proxy{Host: "proxy.example", Port: 8080, Username: "u", Password: "p"}
+
+func egressViaProxy() *rules.File {
+	f := rules.Seed(rules.RoleEgress)
+	f.Rules = []rules.Rule{{Match: rules.MatchDomainSuffix, Value: "example.com", Outbound: rules.OutProxy}}
+	return f
+}
 
 type parsed struct {
 	RedirPort   int    `yaml:"redir-port"`
@@ -36,7 +42,7 @@ func mustParse(t *testing.T, b []byte) parsed {
 }
 
 func TestRenderEgress(t *testing.T) {
-	out, err := Render(rules.Seed(rules.RoleEgress), Options{IPRoyal: testProxy})
+	out, err := Render(egressViaProxy(), Options{Proxy: testProxy})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,14 +55,13 @@ func TestRenderEgress(t *testing.T) {
 	if p.BindAddress != "127.0.0.1" || p.AllowLAN {
 		t.Fatalf("прокси не должен слушать наружу: bind=%s allow-lan=%v", p.BindAddress, p.AllowLAN)
 	}
-	// ключевое: без override-destination CONNECT в IPRoyal пойдёт по IP и получит deny
 	if !p.Sniffer.Enable || !p.Sniffer.Override {
 		t.Fatalf("sniffer должен быть включён с override-destination: %+v", p.Sniffer)
 	}
-	if len(p.Proxies) != 1 || p.Proxies[0]["type"] != "http" || p.Proxies[0]["name"] != "iproyal" {
+	if len(p.Proxies) != 1 || p.Proxies[0]["type"] != "http" || p.Proxies[0]["name"] != "proxy" {
 		t.Fatalf("proxies: %v", p.Proxies)
 	}
-	if p.Rules[0] != "DOMAIN-SUFFIX,chatgpt.com,iproyal" {
+	if p.Rules[0] != "DOMAIN-SUFFIX,example.com,proxy" {
 		t.Fatalf("первое правило: %q", p.Rules[0])
 	}
 	if last := p.Rules[len(p.Rules)-1]; last != "MATCH,DIRECT" {
@@ -77,7 +82,7 @@ func TestRenderDomainMatch(t *testing.T) {
 }
 
 func TestRenderMissingProxyFails(t *testing.T) {
-	if _, err := Render(rules.Seed(rules.RoleEgress), Options{}); err == nil || !strings.Contains(err.Error(), "прокси не задан") {
+	if _, err := Render(egressViaProxy(), Options{}); err == nil || !strings.Contains(err.Error(), "прокси не задан") {
 		t.Fatalf("ожидалась ошибка про прокси, got %v", err)
 	}
 }
@@ -128,7 +133,7 @@ func TestRenderRejectsCommaInjection(t *testing.T) {
 }
 
 func TestRenderCustomSocksPort(t *testing.T) {
-	out, err := Render(rules.Seed(rules.RoleEgress), Options{IPRoyal: testProxy, SocksPort: 21080})
+	out, err := Render(rules.Seed(rules.RoleEgress), Options{SocksPort: 21080})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,18 +145,18 @@ func TestRenderCustomSocksPort(t *testing.T) {
 func TestRenderCIDR(t *testing.T) {
 	f := rules.Seed(rules.RoleEgress)
 	f.Rules = []rules.Rule{
-		{Match: rules.MatchIPCIDR, Value: "91.108.4.0/22", Outbound: rules.OutIPRoyal},
-		{Match: rules.MatchIPCIDR, Value: "2001:67c:4e8::/48", Outbound: rules.OutDirect},
+		{Match: rules.MatchIPCIDR, Value: "203.0.113.0/24", Outbound: rules.OutProxy},
+		{Match: rules.MatchIPCIDR, Value: "2001:db8::/32", Outbound: rules.OutDirect},
 		{Match: rules.MatchIPCIDR, Value: "10.1.2.3/8", Outbound: rules.OutDirect},
 	}
-	out, err := Render(f, Options{IPRoyal: testProxy})
+	out, err := Render(f, Options{Proxy: testProxy})
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := mustParse(t, out).Rules
 	want := []string{
-		"IP-CIDR,91.108.4.0/22,iproyal,no-resolve",
-		"IP-CIDR6,2001:67c:4e8::/48,DIRECT,no-resolve",
+		"IP-CIDR,203.0.113.0/24,proxy,no-resolve",
+		"IP-CIDR6,2001:db8::/32,DIRECT,no-resolve",
 		"IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
 		"MATCH,DIRECT",
 	}

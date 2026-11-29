@@ -36,7 +36,7 @@ func main() {
 		ReloadCmd:   *reload,
 		EgressSocks: *egressSocks,
 		SocksPort:   *socksPort,
-		IPRoyal:     iproyalFromEnv(),
+		Proxy:       proxyFromEnv(),
 	}
 	if v := os.Getenv("RULESD_ALLOWED_HOSTS"); v != "" {
 		cfg.AllowedHosts = strings.Split(v, ",")
@@ -57,10 +57,10 @@ func main() {
 	}
 }
 
-// iproyalFromEnv читает IPROYAL_URL или SOCKS5_URL (формат как в /etc/selfvpn/env).
+// proxyFromEnv читает PROXY_URL или SOCKS5_URL (scheme://user:pass@host:port).
 // Пароль в лог не выводится.
-func iproyalFromEnv() *render.Proxy {
-	raw := os.Getenv("IPROYAL_URL")
+func proxyFromEnv() *render.Proxy {
+	raw := os.Getenv("PROXY_URL")
 	if raw == "" {
 		raw = os.Getenv("SOCKS5_URL")
 	}
@@ -69,12 +69,12 @@ func iproyalFromEnv() *render.Proxy {
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
-		log.Printf("rulesd: IPROYAL_URL/SOCKS5_URL не разобран")
+		log.Printf("rulesd: PROXY_URL/SOCKS5_URL не разобран")
 		return nil
 	}
 	port, err := strconv.Atoi(u.Port())
 	if err != nil {
-		log.Printf("rulesd: порт IPRoyal не разобран")
+		log.Printf("rulesd: порт прокси не разобран")
 		return nil
 	}
 	pass, _ := u.User.Password()

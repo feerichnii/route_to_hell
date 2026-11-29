@@ -8,22 +8,22 @@ import (
 
 func TestValidateRejectsWrongOutboundForRole(t *testing.T) {
 	f := Seed(RoleIngress)
-	f.Rules = append(f.Rules, Rule{Match: MatchDomainSuffix, Value: "chatgpt.com", Outbound: OutIPRoyal})
+	f.Rules = append(f.Rules, Rule{Match: MatchDomainSuffix, Value: "example.com", Outbound: OutProxy})
 	if err := Validate(f); err == nil {
-		t.Fatal("ingress не должен иметь outbound iproyal")
+		t.Fatal("ingress не должен иметь outbound proxy")
 	}
 }
 
 func TestValidateNormalizesAndRejectsDuplicates(t *testing.T) {
 	f := Seed(RoleEgress)
 	f.Rules = []Rule{
-		{Match: MatchDomainSuffix, Value: " ChatGPT.com. ", Outbound: OutIPRoyal},
-		{Match: MatchDomainSuffix, Value: "chatgpt.com", Outbound: OutIPRoyal},
+		{Match: MatchDomainSuffix, Value: " Example.COM. ", Outbound: OutProxy},
+		{Match: MatchDomainSuffix, Value: "example.com", Outbound: OutProxy},
 	}
 	if err := Validate(f); err == nil {
 		t.Fatal("ожидался дубликат после нормализации")
 	}
-	if got := f.Rules[0].Value; got != "chatgpt.com" {
+	if got := f.Rules[0].Value; got != "example.com" {
 		t.Fatalf("нормализация: %q", got)
 	}
 }
@@ -42,8 +42,8 @@ func TestLoadSeedsWhenMissingAndRoundTrips(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(f.Rules) == 0 {
-		t.Fatal("seed пустой")
+	if len(f.Rules) != 0 || f.Default != OutDirect {
+		t.Fatalf("стартовый набор: %d правил, default %q", len(f.Rules), f.Default)
 	}
 	f.Rules = append(f.Rules, Rule{Match: MatchDomain, Value: "example.org", Outbound: OutDirect})
 	if err := Save(path, f); err != nil {
@@ -86,7 +86,7 @@ func TestNormalizeStripsWildcardAndLeadingDot(t *testing.T) {
 func TestValidateRejectsInjection(t *testing.T) {
 	for _, v := range []string{
 		"evil.com,REJECT",
-		"evil.com,iproyal",
+		"evil.com,proxy",
 		"a.com\nMATCH,DIRECT",
 		"a..com",
 		"-a.com",
@@ -107,7 +107,7 @@ func TestValidateRejectsInjection(t *testing.T) {
 }
 
 func TestValidateAcceptsRealDomains(t *testing.T) {
-	for _, v := range []string{"ru", "chatgpt.com", "xn--e1afmkfd.xn--p1ai", "_dmarc.example.org", "a-b.c0.io"} {
+	for _, v := range []string{"ru", "example.com", "xn--e1afmkfd.xn--p1ai", "_dmarc.example.org", "a-b.c0.io"} {
 		f := Seed(RoleEgress)
 		f.Rules = []Rule{{Match: MatchDomainSuffix, Value: v, Outbound: OutDirect}}
 		if err := Validate(f); err != nil {
@@ -118,7 +118,7 @@ func TestValidateAcceptsRealDomains(t *testing.T) {
 
 func TestCIDRNormalizeAndValidate(t *testing.T) {
 	for in, want := range map[string]string{
-		"91.108.4.0/22":  "91.108.4.0/22",
+		"203.0.113.0/24": "203.0.113.0/24",
 		" 10.1.2.3/8 ":   "10.0.0.0/8",
 		"1.2.3.4":        "1.2.3.4/32",
 		"2001:db8::1/32": "2001:db8::/32",
@@ -135,7 +135,7 @@ func TestCIDRNormalizeAndValidate(t *testing.T) {
 			t.Errorf("%q → %q, want %q", in, got, want)
 		}
 	}
-	for _, bad := range []string{"1.2.3.0/33", "1.2.3/24", "chatgpt.com", "1.2.3.0/24,REJECT", "fe80::1%eth0/64", ""} {
+	for _, bad := range []string{"1.2.3.0/33", "1.2.3/24", "example.com", "1.2.3.0/24,REJECT", "fe80::1%eth0/64", ""} {
 		f := Seed(RoleEgress)
 		f.Rules = []Rule{{Match: MatchIPCIDR, Value: bad, Outbound: OutDirect}}
 		if err := Validate(f); err == nil {

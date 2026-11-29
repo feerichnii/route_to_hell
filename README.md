@@ -2,25 +2,23 @@
 
 Приложение с web UI для правил маршрутизации на ingress и egress. Один код, роль задаётся конфигом (`role: ingress` или `role: egress`).
 
-![scheme](docs/scheme.png)
-
 ```mermaid
 flowchart LR
   Mac["Mac (Surge / браузер)"] -->|"SOCKS5 по ssh -L"| Ingress
-  Ingress -->|"*.ru"| Inet1[Internet]
-  Ingress -->|"SOCKS5 по ssh -L"| Egress
-  Egress -->|chatgpt, claude, etc: HTTP CONNECT by domain| IPRoyal
-  Egress -->|other| Inet2[Internet]
+  Ingress -->|"свои правила, например *.ru"| Inet1[Internet]
+  Ingress -->|"остальное, SOCKS5 по ssh -L"| Egress
+  Egress -->|"свои правила → proxy"| Proxy[HTTP-прокси]
+  Egress -->|direct| Inet2[Internet]
 ```
 
 ## Зачем
 
-IPRoyal отвечает `connection not allowed by ruleset` (SOCKS5) и `403` (HTTP) на CONNECT по IP для части адресов Cloudflare (в том числе `chatgpt.com`). CONNECT по имени хоста проходит. Текущий split (TUN + ipset + tun2socks) всегда ходит по IP, поэтому нужна маршрутизация по домену.
+Цепочка SSH с ответвлением на каждом узле: оператор сам задаёт, какой домен или сеть куда уходит. Набор правил не зашит — стартовый файл пустой.
 
 ## Решение
 
 - Весь трафик — SOCKS5, без TUN: Surge на Mac (и/или браузер) → `127.0.0.1:1080` → `ssh -L` → mihomo на ingress → `ssh -L` → mihomo на egress. Клиенты передают в SOCKS5 имя хоста, поэтому правила по домену работают без прозрачного перехвата. Именно `-L` до mihomo, а не `ssh -D`: при `-D` соединения открывает sshd и правила не применяются.
-- Data plane: mihomo (Clash Meta), правила по домену и CIDR, outbound в IPRoyal по `http://` с именем хоста. Sniffer с `override-destination` — страховка на случай, если клиент пришлёт голый IP.
+- Data plane: mihomo (Clash Meta), правила по домену и CIDR. Outbound `direct` — в интернет с этого узла, `egress` — на следующий узел, `proxy` — HTTP-прокси из `PROXY_URL`. Sniffer с `override-destination` подставляет имя хоста, если клиент прислал голый IP.
 - Control plane: сервис `rulesd` на Go, UI на HTMX, правила в `/etc/selfvpn/rules.yaml`.
 - UI слушает только `127.0.0.1`, доступ с Mac через `ssh -L 8080:127.0.0.1:8080`.
 
@@ -32,11 +30,11 @@ IPRoyal отвечает `connection not allowed by ruleset` (SOCKS5) и `403` (
 
 Сделано:
 - `internal/rules` — модель YAML (`domain`, `domain_suffix`, `ip_cidr`), валидация по роли, атомарная запись
-- `internal/render` — рендер mihomo YAML: SOCKS5-вход на `127.0.0.1` для обеих ролей, правила `DOMAIN`/`DOMAIN-SUFFIX`/`IP-CIDR[6],…,no-resolve`, outbound `iproyal` = HTTP с логином, `egress` = SOCKS5 для ingress
+- `internal/render` — рендер mihomo YAML: SOCKS5-вход на `127.0.0.1` для обеих ролей, правила `DOMAIN`/`DOMAIN-SUFFIX`/`IP-CIDR[6],…,no-resolve`, outbound `proxy` = HTTP с логином, `egress` = SOCKS5 для ingress
 - `internal/web` — дашборд (health, правила, добавить/удалить, default, Apply с откатом), защита от CSRF и DNS rebinding
 - `cmd/rulesd` — точка входа
 
-Область: только VPN через цепочку SSH с ответвлениями трафика на узлах. Telegram/MTProto не поддерживается и в проект не переносится.
+Область: только VPN через цепочку SSH. Куда направлять трафик, задаётся правилами на узле (`direct`, `egress`, `proxy`). Стартовых правил нет.
 
 Не сделано (следующие фазы):
 - systemd-юниты для rulesd, mihomo и ssh-линков, переход ingress → egress на `ssh -L` до mihomo, `ru → direct` на ingress;
@@ -52,15 +50,15 @@ IPRoyal отвечает `connection not allowed by ruleset` (SOCKS5) и `403` (
 
 ```bash
 go test ./...
-SOCKS5_URL='socks5://USER:PASS@geo.iproyal.com:12321' \
+PROXY_URL='http://USER:PASS@proxy.example:8080' \
   go run ./cmd/rulesd -role egress -rules ./rules.yaml -out ./mihomo.yaml \
   -core "$(which mihomo)"
 # открыть http://127.0.0.1:8080
 ```
 
-Флаги и env: `-role` (`SELFVPN_ROLE`), `-listen` (`RULESD_LISTEN`), `-rules` (`RULESD_RULES`), `-out` (`RULESD_OUT`), `-core` (`RULESD_CORE`), `-reload` (`RULESD_RELOAD_CMD`), `-socks-port` (`RULESD_SOCKS_PORT`, по умолчанию 1080), `-egress-socks` (`RULESD_EGRESS_SOCKS`). Прокси IPRoyal: `IPROYAL_URL` или `SOCKS5_URL` (как в `/etc/selfvpn/env`).
+Флаги и env: `-role` (`SELFVPN_ROLE`), `-listen` (`RULESD_LISTEN`), `-rules` (`RULESD_RULES`), `-out` (`RULESD_OUT`), `-core` (`RULESD_CORE`), `-reload` (`RULESD_RELOAD_CMD`), `-socks-port` (`RULESD_SOCKS_PORT`, по умолчанию 1080), `-egress-socks` (`RULESD_EGRESS_SOCKS`). Прокси для outbound `proxy`: `PROXY_URL` или `SOCKS5_URL` (`scheme://user:pass@host:port`).
 
-`./mihomo.yaml` после Apply содержит пароль IPRoyal; он в `.gitignore`, но лучше держать `-out` вне каталога репозитория.
+`./mihomo.yaml` после Apply содержит пароль прокси; он в `.gitignore`, но лучше держать `-out` вне каталога репозитория.
 
 ## Безопасность UI
 
