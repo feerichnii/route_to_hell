@@ -14,21 +14,24 @@
 
 ## Visual design & UX direction
 
-- **Top panel**: dark, sticky; shows project name, role badge (blue, e.g. `egress`), config paths, last apply time, blue «Применить» button on the right.
+- **Source of truth for styles**: `internal/web/templates/index.html` — all CSS lives in a `<style>` block within this template. No separate CSS file exists.
+- **`preview.html`** (project root): static copy of same layout with sample data for visual review only; not authoritative, non-interactive.
+- **Top panel**: dark, sticky; project name, role badge (blue, e.g. `egress`), config paths, last apply time, blue «Применить» button on the right.
 - **Flash messages**: colored banners (red = error), dismissible with ×.
 - **Health section**: card grid; status dots — green (ok), red blinking (error), yellow (warning). ~5 checks: file rules, IPRoyal, render mihomo, `mihomo -t`, reload.
 - **Rules table**: domain rules with colored outcome tags (yellow `iproyal`, green `direct`); CIDR rules supported. Row hover highlight; red «Удалить» button appears on hover.
 - **Add-rule form** + default-outcome selector at bottom of page.
-- Static `preview.html` in project root used for visual preview (non-functional buttons, sample data).
+- Dark theme throughout; mobile/responsive layout implemented.
 
 ## Decisions, constraints & rationale
 
-- No browser/screenshot capability in this environment → static `preview.html` with sample data for visual review.
-- Preview is non-interactive (buttons don't submit); live portal served by `rulesd` has same layout with real data.
+- All CSS embedded in Go template `internal/web/templates/index.html` — intentional single-file approach, no separate CSS file.
+- No browser/screenshot capability in this environment → `preview.html` with sample data for visual review.
+- `preview.html` is disposable; after template changes it can be regenerated or removed.
 
 ## Open questions & assumptions
 
-- Full tech stack (frontend framework, templating engine) not yet confirmed.
+- Full tech stack beyond Go templates not yet confirmed.
 - Color palette / design tokens not explicitly defined beyond described component colors.
 - Authentication and role system details (beyond `egress` badge) not yet explored.
 - Rule schema completeness (all supported outcomes, match types) not fully documented.
